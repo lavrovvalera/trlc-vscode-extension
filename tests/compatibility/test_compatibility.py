@@ -19,6 +19,9 @@
 # *******************************************************************************
 """Run the same LSP compatibility scenarios against isolated TRLC versions."""
 
+# pylint: disable=missing-class-docstring,missing-function-docstring
+# pylint: disable=redefined-outer-name  # pytest fixture names must match the fixture function name for injection
+
 import asyncio
 import os
 import shutil
