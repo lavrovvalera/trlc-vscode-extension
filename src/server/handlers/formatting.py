@@ -52,7 +52,7 @@ _SIGN_PREDECESSORS = _TIGHT_AFTER | {
     "COLON",
     "SEMICOLON",
 }
-_LINE_BREAK = re.compile(r"\r\n|\n")
+_LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 
 
 def _lex(source: str, file_name: str) -> list[Token] | None:
@@ -134,8 +134,9 @@ def _gap(
     indentation: str,
     eol: str,
 ) -> str:
-    if "\n" in source_gap:
-        return "".join(_LINE_BREAK.findall(source_gap)) + indentation
+    breaks = _LINE_BREAK.findall(source_gap)
+    if breaks:
+        return "".join(breaks) + indentation
     if _starts_line(tokens, index, not indentation):
         return eol + indentation
     return _inline_gap(tokens, index, source_gap)
@@ -246,10 +247,9 @@ def register(server: ServerProtocol) -> None:
         if formatted == source:
             return []
 
+        lines = _LINE_BREAK.split(source)
         end = Position(
-            line=source.count("\n"),
-            character=document.position_codec.client_num_units(
-                source.rsplit("\n", 1)[-1]
-            ),
+            line=len(lines) - 1,
+            character=document.position_codec.client_num_units(lines[-1]),
         )
         return [TextEdit(Range(Position(0, 0), end), formatted)]

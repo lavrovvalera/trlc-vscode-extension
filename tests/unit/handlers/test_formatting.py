@@ -23,6 +23,7 @@
 
 from unittest.mock import Mock
 
+import pytest
 import trlc.errors
 import trlc.lexer
 from lsprotocol import types
@@ -104,6 +105,7 @@ def test_preserves_comment_and_triple_quoted_string_text():
 
     formatted = format_source(source, "sample.trlc")
 
+    assert formatted != source
     assert '"""first line\n  second line"""' in formatted
     assert "// keep this" in formatted
     assert "/* block\n comment */" in formatted
@@ -154,8 +156,9 @@ def test_does_not_format_lexically_or_structurally_malformed_source():
     assert format_source(unclosed_comment, "sample.trlc") == unclosed_comment
 
 
-def test_handler_formats_buffer_with_utf16_end_position(fake_ls):
-    source = 'package Samples\r\nItem example{label="value"} // \U0001f642'
+@pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"])
+def test_handler_formats_buffer_with_utf16_end_position(fake_ls, eol):
+    source = f'package Samples{eol}Item example{{label="value"}} // \U0001f642'
     register(fake_ls)
     fake_ls.workspace.get_text_document.side_effect = lambda _uri: Mock(
         source=source, position_codec=PositionCodec()
@@ -171,7 +174,7 @@ def test_handler_formats_buffer_with_utf16_end_position(fake_ls):
     assert edits == [
         types.TextEdit(
             types.Range(types.Position(0, 0), types.Position(1, 33)),
-            'package Samples\r\nItem example {\r\n  label = "value"\r\n} // \U0001f642',
+            f'package Samples{eol}Item example {{{eol}  label = "value"{eol}}} // \U0001f642',
         )
     ]
     assert not handler(
