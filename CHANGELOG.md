@@ -15,7 +15,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 ### Bug Fixes
 
 - Remove blank lines after section opening braces and before section and record
-  closing braces while preserving blank lines between records.
+  closing braces while preserving blank lines between records; ensure
+  non-empty formatted files end with exactly one line ending.
 - Keep symbol tuple separators (`@`, `:`, `;`) compact when formatting.
 
 ### Build

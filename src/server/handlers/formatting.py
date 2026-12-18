@@ -79,9 +79,17 @@ def _lex(source: str, file_name: str) -> list[Token] | None:
 
 
 def _token_signature(tokens: list[Token]) -> list[tuple[str, object, str]]:
-    return [
-        (token.kind, token.value, token.location.text()) for token in tokens
-    ]
+    signature = []
+    for token in tokens:
+        text = token.location.text()
+        if (
+            token.kind == "COMMENT"
+            and text.startswith("//")
+            and text.endswith("\r")
+        ):
+            text = text[:-1]
+        signature.append((token.kind, token.value, text))
+    return signature
 
 
 def _inline_gap(tokens: list[Token], index: int, gap: str) -> str:
@@ -202,7 +210,7 @@ def _render(
         )
         parts.append(location.text())
         previous_end = location.end_pos + 1
-    parts.extend(_LINE_BREAK.findall(source[previous_end:]))
+    parts.append(eol)
     return "".join(parts)
 
 
@@ -220,8 +228,11 @@ def format_source(
     complete token signature is identical to the input signature.
     """
     tokens = _lex(source, file_name)
-    if not tokens:
+    if tokens is None or not source:
         return source
+    if not tokens:
+        first_break = _LINE_BREAK.search(source)
+        return first_break.group() if first_break else "\n"
 
     depths = _delimiter_depths(tokens)
     if depths is None:

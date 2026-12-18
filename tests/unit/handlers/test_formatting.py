@@ -172,8 +172,43 @@ def test_strips_trailing_spaces_after_last_token():
 
     assert (
         format_source(source, "sample.trlc")
-        == "package Samples\nItem sample {\n    x = 1\n}\n\n"
+        == "package Samples\nItem sample {\n    x = 1\n}\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("eol", "ending"),
+    [
+        ("\n", ""),
+        ("\n", "\n"),
+        ("\n", "\n\n\n"),
+        ("\n", " \t\n\n"),
+        ("\r\n", ""),
+        ("\r\n", "\r\n"),
+        ("\r\n", "\r\n\r\n\r\n"),
+        ("\r\n", " \t\r\n\r\n"),
+        ("\r", ""),
+        ("\r", "\r"),
+        ("\r", "\r\r\r"),
+        ("\r", " \t\r\r"),
+    ],
+)
+def test_ends_nonempty_document_with_one_line_ending(eol, ending):
+    source = f"package Samples{eol}Item sample{{x=1}}  \t{ending}"
+    expected = (
+        eol.join(["package Samples", "Item sample {", "    x = 1", "}"]) + eol
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert formatted.endswith(eol)
+    assert not formatted.endswith(eol * 2)
+
+
+def test_normalizes_whitespace_only_document_but_leaves_empty_document_empty():
+    assert format_source("", "sample.trlc") == ""
+    assert format_source(" \t\r\n\r\n", "sample.trlc") == "\r\n"
 
 
 def test_preserves_header_and_multiline_array_layout_with_crlf():
@@ -186,7 +221,7 @@ def test_preserves_header_and_multiline_array_layout_with_crlf():
         "/* header */\r\npackage Samples\r\nimport Types\r\n\r\n"
         'section "Group" {\r\n  Types.Item example {\r\n    labels = [\r\n'
         '      "a",\r\n      "b"\r\n    ]\r\n'
-        "    count /* units */ = 2\r\n  }\r\n}"
+        "    count /* units */ = 2\r\n  }\r\n}\r\n"
     )
     assert format_source(source, "sample.trlc", tab_size=2) == expected
     assert format_source(expected, "sample.trlc", tab_size=2) == expected
@@ -251,7 +286,7 @@ def test_handler_formats_buffer_with_utf16_end_position(fake_ls, eol):
     assert edits == [
         types.TextEdit(
             types.Range(types.Position(0, 0), types.Position(1, 33)),
-            f'package Samples{eol}Item example {{{eol}  label = "value"{eol}}} // \U0001f642',
+            f'package Samples{eol}Item example {{{eol}  label = "value"{eol}}} // \U0001f642{eol}',
         )
     ]
     assert not handler(
