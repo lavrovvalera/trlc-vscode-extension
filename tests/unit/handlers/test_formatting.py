@@ -148,14 +148,14 @@ def test_preserves_header_and_multiline_array_layout_with_crlf():
 
 
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
-def test_removes_blank_lines_only_after_section_openings(eol):
+def test_removes_blank_lines_at_block_boundaries(eol):
     source = (
         'package Samples\nsection "Outer" {\n \t\n'
         '    section "Inner" /* heading */ {\n\n\n'
         "        // Records\n"
         "        Item first {\n\n"
-        "            value = 1\n        }\n\n"
-        "        Item second {}\n    }\n}\n"
+        "            value = 1\n\n        }\n\n"
+        "        Item second {}\n\n    }\n\n}\n"
     ).replace("\n", eol)
     expected = (
         'package Samples\nsection "Outer" {\n'

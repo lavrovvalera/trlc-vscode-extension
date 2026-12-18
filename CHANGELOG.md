@@ -14,8 +14,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
-- Remove blank lines after section opening braces while preserving blank lines
-  between records.
+- Remove blank lines after section opening braces and before section and record
+  closing braces while preserving blank lines between records.
 
 ### Build
 

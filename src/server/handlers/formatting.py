@@ -156,7 +156,9 @@ def _gap(
 ) -> str:
     breaks = _LINE_BREAK.findall(source_gap)
     if breaks:
-        if len(breaks) > 1 and _opens_section(tokens, index - 1):
+        if len(breaks) > 1 and (
+            tokens[index].kind == "C_KET" or _opens_section(tokens, index - 1)
+        ):
             return breaks[0] + indentation
         return "".join(breaks) + indentation
     if _starts_line(tokens, index, not indentation):

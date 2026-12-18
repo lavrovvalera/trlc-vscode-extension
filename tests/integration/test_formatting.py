@@ -31,7 +31,7 @@ async def test_formatting_uses_unsaved_buffer(client, sample_uri):
     assert not capabilities.document_range_formatting_provider
     source = (
         'package Types\nsection "Group" {\n\n'
-        "MyRecord example{x=1 y=2 c=Color.Red}\n}\n"
+        "MyRecord example{x=1 y=2 c=Color.Red}\n\n}\n"
     )
     expected = (
         'package Types\nsection "Group" {\n\tMyRecord example {\n'
@@ -45,7 +45,7 @@ async def test_formatting_uses_unsaved_buffer(client, sample_uri):
     edits = await client.text_document_formatting_async(params)
     assert list(edits) == [
         types.TextEdit(
-            types.Range(types.Position(0, 0), types.Position(5, 0)), expected
+            types.Range(types.Position(0, 0), types.Position(6, 0)), expected
         )
     ]
     change_document(client, sample_uri, expected, version=2)
