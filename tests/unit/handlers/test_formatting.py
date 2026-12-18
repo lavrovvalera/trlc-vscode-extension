@@ -122,13 +122,93 @@ def test_uses_document_indentation_options():
     assert formatted == "package Samples\nItem sample {\n\tx = 1\n}\n"
 
 
+@pytest.mark.parametrize(
+    "separator",
+    ["@", ":", ";"],
+)
+def test_formats_symbol_tuple_separators_without_spaces(separator):
+    source = f"package Samples\nItem sample{{value=1 {separator} -2}}\n"
+    expected = (
+        f"package Samples\nItem sample {{\n    value = 1{separator}-2\n}}\n"
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert _signature(source) == _signature(formatted)
+
+
+def test_formats_reference_tuple_array_without_spaces_around_at():
+    source = (
+        'package Samples\nsection "Group" {\n\n'
+        "    Item sample {\n"
+        "        links = [Catalog.First @ 24,Catalog.Second @ 25]\n"
+        "    }\n\n}\n"
+    )
+    expected = (
+        'package Samples\nsection "Group" {\n'
+        "    Item sample {\n"
+        "        links = [Catalog.First@24, Catalog.Second@25]\n"
+        "    }\n}\n"
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert format_source(formatted, "sample.trlc") == formatted
+    assert _signature(source) == _signature(formatted)
+
+
+def test_keeps_spaces_around_identifier_tuple_separator():
+    source = "package Samples\nItem sample{value=1 units 2}\n"
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert "value = 1 units 2" in formatted
+
+
 def test_strips_trailing_spaces_after_last_token():
     source = "package Samples\nItem sample {\n    x = 1\n}  \t\n\n"
 
     assert (
         format_source(source, "sample.trlc")
-        == "package Samples\nItem sample {\n    x = 1\n}\n\n"
+        == "package Samples\nItem sample {\n    x = 1\n}\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("eol", "ending"),
+    [
+        ("\n", ""),
+        ("\n", "\n"),
+        ("\n", "\n\n\n"),
+        ("\n", " \t\n\n"),
+        ("\r\n", ""),
+        ("\r\n", "\r\n"),
+        ("\r\n", "\r\n\r\n\r\n"),
+        ("\r\n", " \t\r\n\r\n"),
+        ("\r", ""),
+        ("\r", "\r"),
+        ("\r", "\r\r\r"),
+        ("\r", " \t\r\r"),
+    ],
+)
+def test_ends_nonempty_document_with_one_line_ending(eol, ending):
+    source = f"package Samples{eol}Item sample{{x=1}}  \t{ending}"
+    expected = (
+        eol.join(["package Samples", "Item sample {", "    x = 1", "}"]) + eol
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert formatted.endswith(eol)
+    assert not formatted.endswith(eol * 2)
+
+
+def test_normalizes_whitespace_only_document_but_leaves_empty_document_empty():
+    assert format_source("", "sample.trlc") == ""
+    assert format_source(" \t\r\n\r\n", "sample.trlc") == "\r\n"
 
 
 def test_preserves_header_and_multiline_array_layout_with_crlf():
@@ -141,10 +221,33 @@ def test_preserves_header_and_multiline_array_layout_with_crlf():
         "/* header */\r\npackage Samples\r\nimport Types\r\n\r\n"
         'section "Group" {\r\n  Types.Item example {\r\n    labels = [\r\n'
         '      "a",\r\n      "b"\r\n    ]\r\n'
-        "    count /* units */ = 2\r\n  }\r\n}"
+        "    count /* units */ = 2\r\n  }\r\n}\r\n"
     )
     assert format_source(source, "sample.trlc", tab_size=2) == expected
     assert format_source(expected, "sample.trlc", tab_size=2) == expected
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_removes_blank_lines_at_block_boundaries(eol):
+    source = (
+        'package Samples\nsection "Outer" {\n \t\n'
+        '    section "Inner" /* heading */ {\n\n\n'
+        "        // Records\n"
+        "        Item first {\n\n"
+        "            value = 1\n\n        }\n\n"
+        "        Item second {}\n\n    }\n\n}\n"
+    ).replace("\n", eol)
+    expected = (
+        'package Samples\nsection "Outer" {\n'
+        '    section "Inner" /* heading */ {\n'
+        "        // Records\n"
+        "        Item first {\n\n"
+        "            value = 1\n        }\n\n"
+        "        Item second {}\n    }\n}\n"
+    ).replace("\n", eol)
+
+    assert format_source(source, "sample.trlc") == expected
+    assert format_source(expected, "sample.trlc") == expected
 
 
 def test_does_not_format_lexically_or_structurally_malformed_source():
@@ -183,7 +286,7 @@ def test_handler_formats_buffer_with_utf16_end_position(fake_ls, eol):
     assert edits == [
         types.TextEdit(
             types.Range(types.Position(0, 0), types.Position(1, 33)),
-            f'package Samples{eol}Item example {{{eol}  label = "value"{eol}}} // \U0001f642',
+            f'package Samples{eol}Item example {{{eol}  label = "value"{eol}}} // \U0001f642{eol}',
         )
     ]
     assert not handler(

@@ -45,6 +45,7 @@ _DELIMITER_PAIRS = {
 _CLOSING_DELIMITERS = frozenset(_DELIMITER_PAIRS.values())
 _TIGHT_AFTER = frozenset(("DOT", "BRA", "S_BRA"))
 _TIGHT_BEFORE = frozenset(("DOT", "COMMA", "KET", "S_KET"))
+_TUPLE_SEPARATORS = frozenset(("AT", "COLON", "SEMICOLON"))
 _SIGN_PREDECESSORS = _TIGHT_AFTER | {
     "ASSIGN",
     "COMMA",
@@ -78,9 +79,17 @@ def _lex(source: str, file_name: str) -> list[Token] | None:
 
 
 def _token_signature(tokens: list[Token]) -> list[tuple[str, object, str]]:
-    return [
-        (token.kind, token.value, token.location.text()) for token in tokens
-    ]
+    signature = []
+    for token in tokens:
+        text = token.location.text()
+        if (
+            token.kind == "COMMENT"
+            and text.startswith("//")
+            and text.endswith("\r")
+        ):
+            text = text[:-1]
+        signature.append((token.kind, token.value, text))
+    return signature
 
 
 def _inline_gap(tokens: list[Token], index: int, gap: str) -> str:
@@ -88,6 +97,8 @@ def _inline_gap(tokens: list[Token], index: int, gap: str) -> str:
     previous = tokens[index - 1]
     if "COMMENT" in (previous.kind, current.kind):
         return " "
+    if previous.kind in _TUPLE_SEPARATORS or current.kind in _TUPLE_SEPARATORS:
+        return ""
     if current.kind in _TIGHT_BEFORE or previous.kind in _TIGHT_AFTER:
         return ""
     if previous.kind == "C_BRA" and current.kind == "C_KET":
@@ -127,6 +138,26 @@ def _starts_line(tokens: list[Token], index: int, top_level: bool) -> bool:
     return False
 
 
+def _opens_section(tokens: list[Token], index: int) -> bool:
+    if tokens[index].kind != "C_BRA":
+        return False
+
+    header = (
+        tokens[i]
+        for i in range(index - 1, -1, -1)
+        if tokens[i].kind != "COMMENT"
+    )
+    title = next(header, None)
+    keyword = next(header, None)
+    return (
+        title is not None
+        and title.kind == "STRING"
+        and keyword is not None
+        and keyword.kind == "KEYWORD"
+        and keyword.value == "section"
+    )
+
+
 def _gap(
     source_gap: str,
     tokens: list[Token],
@@ -136,6 +167,10 @@ def _gap(
 ) -> str:
     breaks = _LINE_BREAK.findall(source_gap)
     if breaks:
+        if len(breaks) > 1 and (
+            tokens[index].kind == "C_KET" or _opens_section(tokens, index - 1)
+        ):
+            return breaks[0] + indentation
         return "".join(breaks) + indentation
     if _starts_line(tokens, index, not indentation):
         return eol + indentation
@@ -175,7 +210,7 @@ def _render(
         )
         parts.append(location.text())
         previous_end = location.end_pos + 1
-    parts.extend(_LINE_BREAK.findall(source[previous_end:]))
+    parts.append(eol)
     return "".join(parts)
 
 
@@ -193,8 +228,11 @@ def format_source(
     complete token signature is identical to the input signature.
     """
     tokens = _lex(source, file_name)
-    if not tokens:
+    if tokens is None or not source:
         return source
+    if not tokens:
+        first_break = _LINE_BREAK.search(source)
+        return first_break.group() if first_break else "\n"
 
     depths = _delimiter_depths(tokens)
     if depths is None:
