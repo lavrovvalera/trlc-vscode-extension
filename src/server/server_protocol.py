@@ -38,6 +38,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Protocol
 
+from pygls.workspace.position_codec import PositionCodec
+
 from .bazel import BazelManagerCache
 from .context_store import ContextStore
 from .file_handler import File_Handler
@@ -57,6 +59,10 @@ class WorkspaceProtocol(Protocol):  # pylint: disable=too-few-public-methods  # 
     """The subset of pygls's ``Workspace`` handlers actually read."""
 
     folders: Dict[str, Any]  # folder_uri -> WorkspaceFolder (or plain name)
+
+    @property
+    def position_codec(self) -> PositionCodec:
+        """Encoding negotiated with the LSP client."""
 
     # pylint: disable-next=missing-function-docstring  # Protocol stub
     def get_text_document(self, uri: str) -> TextDocumentProtocol: ...

@@ -19,8 +19,6 @@
 # *******************************************************************************
 """Document-local outline symbols for TRLC and RSL."""
 
-import re
-from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -36,7 +34,11 @@ from pygls.workspace.position_codec import PositionCodec
 from trlc.lexer import Token
 
 from ..server_protocol import ServerProtocol
-from ..token_utils import path_from_uri, resolve_document_tokens
+from ..token_utils import (
+    path_from_uri,
+    position_mapper,
+    resolve_document_tokens,
+)
 
 _RSL_KINDS = {
     "type": SymbolKind.Class,
@@ -44,7 +46,6 @@ _RSL_KINDS = {
     "enum": SymbolKind.Enum,
     "checks": SymbolKind.Function,
 }
-_LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 
 
 @dataclass(frozen=True)
@@ -115,25 +116,6 @@ def _rsl_header(tokens: list[Token], brace: int) -> _Header | None:
     return _Header(tokens[keyword], tokens[name], kind)
 
 
-def _position_mapper(
-    source: str, codec: PositionCodec
-) -> Callable[[int], Position]:
-    starts = [0, *(match.end() for match in _LINE_BREAK.finditer(source))]
-    ascii_source = source.isascii()
-
-    def position_at(offset: int) -> Position:
-        line = bisect_right(starts, offset) - 1
-        start = starts[line]
-        column = (
-            offset - start
-            if ascii_source
-            else codec.client_num_units(source[start:offset])
-        )
-        return Position(line, column)
-
-    return position_at
-
-
 def _open_symbol(
     header: _Header, position_at: Callable[[int], Position]
 ) -> DocumentSymbol:
@@ -162,7 +144,7 @@ def _collect_symbols(
     tokens = [token for token in tokens if token.kind != "COMMENT"]
     if not tokens:
         return []
-    position_at = _position_mapper(tokens[0].location.lexer.content, codec)
+    position_at = position_mapper(tokens[0].location.lexer.content, codec)
     read_header = _trlc_header if is_trlc else _rsl_header
     result: list[DocumentSymbol] = []
     stack: list[DocumentSymbol | None] = []
