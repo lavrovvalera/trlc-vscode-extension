@@ -20,6 +20,7 @@
 """Hover handler."""
 
 from typing import Optional
+from urllib.parse import unquote
 
 import trlc.ast
 from lsprotocol.types import (
@@ -65,9 +66,8 @@ def _component_contents(
         return None
     location = component.location
     if isinstance(location, Source_Reference):
-        doc = ls.workspace.text_documents.get(
-            uri_from_file(location.file_name)
-        )
+        uri = unquote(uri_from_file(location.file_name))
+        doc = ls.workspace.text_documents.get(uri)
         if doc is not None and doc.source != location.lexer.content:
             return None
     optional = "yes" if component.optional else "no"

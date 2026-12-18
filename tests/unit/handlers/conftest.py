@@ -29,6 +29,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.parse import unquote
 
 import pytest
 import trlc.errors
@@ -221,7 +222,9 @@ class FakeLanguageServer(HandlerRegistryMixin):
         """Register *uri* as open in *scope_id*, creating the scope's
         ParseContext (with *vsm*) if this is the first file opened in it."""
         self._uri_contents[uri] = content
-        self.workspace.text_documents[uri] = self._get_text_document(uri)
+        self.workspace.text_documents[unquote(uri)] = self._get_text_document(
+            uri
+        )
 
         def factory():
             return ParseContext(

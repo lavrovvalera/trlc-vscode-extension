@@ -66,7 +66,7 @@ class WorkspaceProtocol(Protocol):  # pylint: disable=too-few-public-methods  # 
 
     @property
     def text_documents(self) -> Mapping[str, TextDocumentProtocol]:
-        """Currently open editor buffers indexed by URI."""
+        """Currently open editor buffers indexed by percent-decoded URI."""
 
     # pylint: disable-next=missing-function-docstring  # Protocol stub
     def get_text_document(self, uri: str) -> TextDocumentProtocol: ...

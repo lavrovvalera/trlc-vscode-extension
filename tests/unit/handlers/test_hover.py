@@ -34,6 +34,7 @@ Token positions (0-based LSP lines/cols) in types.rsl:
 
 import os
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pytest
 import trlc.errors
@@ -171,7 +172,7 @@ def req_parsed(tmp_path_factory):
     field, one FeatA instance, and a CompReq instance whose derived_from
     references FeatA by name."""
     tmp_dir = tmp_path_factory.mktemp("hover_req_parse")
-    rsl_file = os.path.join(str(tmp_dir), "req.rsl")
+    rsl_file = os.path.join(str(tmp_dir), "req schema.rsl")
     trlc_file = os.path.join(str(tmp_dir), "req.trlc")
     with open(rsl_file, "w", encoding="utf-8") as f:
         f.write(REQ_RSL)
@@ -234,8 +235,10 @@ def test_field_hover_does_not_use_stale_assignment_link(req_ls):
 
 def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
     ls, trlc_file = req_ls
-    schema_uri = uri_from_file(
-        os.path.join(os.path.dirname(trlc_file), "req.rsl")
+    schema_uri = unquote(
+        uri_from_file(
+            os.path.join(os.path.dirname(trlc_file), "req schema.rsl")
+        )
     )
     ls.workspace.text_documents[schema_uri] = SimpleNamespace(
         source=REQ_RSL.replace("optional String", "optional Integer")
