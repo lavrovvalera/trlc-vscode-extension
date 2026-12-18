@@ -809,6 +809,7 @@ the server, independent of the grammar.
 | `textDocument/rename` | `rename.py` | Scope-local rename (REPO mode for global), via `ReferenceResolver` |
 | `textDocument/semanticTokens/full` | `semantic_tokens.py` | Reuses cached token stream |
 | `textDocument/foldingRange` | `folding.py` | Matches delimiters and multiline strings using cached or lex-only tokens |
+| `textDocument/formatting` | `formatting.py` | Formats the live `.trlc` buffer without consulting the parse scope; rejects edits that change the lexer token stream |
 | `textDocument/codeAction` | `code_actions.py` | Quick fixes for TRLC diagnostics |
 | `trlc/scopeStatus` | `status.py` | Custom request: scope up-to-date status for the status bar |
 | `trlc/scopeFiles` | `status.py` | Custom request: files in the active file's scope |

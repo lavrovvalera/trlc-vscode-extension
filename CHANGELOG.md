@@ -9,6 +9,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 ### New Features
 
 - Added native editor folding for TRLC and RSL blocks and multiline literals.
+- Added native whole-document formatting for `.trlc` files, preserving comments
+  and multiline strings.
 
 ### Build
 
