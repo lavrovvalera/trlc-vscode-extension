@@ -121,12 +121,19 @@ async def test_language_server_compatibility(
 
     rsl_diagnostics = await _wait_for_diagnostics(client, rsl_uri)
     trlc_diagnostics = await _wait_for_diagnostics(client, trlc_uri)
-    has_errors = any(
+    rsl_has_errors = any(
         diagnostic.severity == types.DiagnosticSeverity.Error
-        for diagnostic in rsl_diagnostics + trlc_diagnostics
+        for diagnostic in rsl_diagnostics
+    )
+    trlc_has_errors = any(
+        diagnostic.severity == types.DiagnosticSeverity.Error
+        for diagnostic in trlc_diagnostics
     )
 
     messages = [
         diagnostic.message for diagnostic in rsl_diagnostics + trlc_diagnostics
     ]
-    assert has_errors is tuple_union_has_errors, messages
+    if tuple_union_has_errors:
+        assert rsl_has_errors, messages
+    else:
+        assert not rsl_has_errors and not trlc_has_errors, messages
