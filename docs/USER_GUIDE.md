@@ -42,6 +42,8 @@ tab size and spaces-or-tabs setting. It preserves field order, comment and
 string contents, and existing line breaks within multiline values. It removes
 blank lines directly after a section's opening `{` and before a section or
 record's closing `}`. It keeps blank lines between records.
+Symbol tuple separators (`@`, `:`, `;`) have no surrounding spaces on the
+same line.
 
 Formatting runs only when requested by the editor, for example with
 **Format Document** or with `editor.formatOnSave` enabled. The formatter

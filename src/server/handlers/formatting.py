@@ -45,6 +45,7 @@ _DELIMITER_PAIRS = {
 _CLOSING_DELIMITERS = frozenset(_DELIMITER_PAIRS.values())
 _TIGHT_AFTER = frozenset(("DOT", "BRA", "S_BRA"))
 _TIGHT_BEFORE = frozenset(("DOT", "COMMA", "KET", "S_KET"))
+_TUPLE_SEPARATORS = frozenset(("AT", "COLON", "SEMICOLON"))
 _SIGN_PREDECESSORS = _TIGHT_AFTER | {
     "ASSIGN",
     "COMMA",
@@ -88,6 +89,8 @@ def _inline_gap(tokens: list[Token], index: int, gap: str) -> str:
     previous = tokens[index - 1]
     if "COMMENT" in (previous.kind, current.kind):
         return " "
+    if previous.kind in _TUPLE_SEPARATORS or current.kind in _TUPLE_SEPARATORS:
+        return ""
     if current.kind in _TIGHT_BEFORE or previous.kind in _TIGHT_AFTER:
         return ""
     if previous.kind == "C_BRA" and current.kind == "C_KET":

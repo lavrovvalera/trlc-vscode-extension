@@ -122,6 +122,51 @@ def test_uses_document_indentation_options():
     assert formatted == "package Samples\nItem sample {\n\tx = 1\n}\n"
 
 
+@pytest.mark.parametrize(
+    "separator",
+    ["@", ":", ";"],
+)
+def test_formats_symbol_tuple_separators_without_spaces(separator):
+    source = f"package Samples\nItem sample{{value=1 {separator} -2}}\n"
+    expected = (
+        f"package Samples\nItem sample {{\n    value = 1{separator}-2\n}}\n"
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert _signature(source) == _signature(formatted)
+
+
+def test_formats_reference_tuple_array_without_spaces_around_at():
+    source = (
+        'package Samples\nsection "Group" {\n\n'
+        "    Item sample {\n"
+        "        links = [Catalog.First @ 24,Catalog.Second @ 25]\n"
+        "    }\n\n}\n"
+    )
+    expected = (
+        'package Samples\nsection "Group" {\n'
+        "    Item sample {\n"
+        "        links = [Catalog.First@24, Catalog.Second@25]\n"
+        "    }\n}\n"
+    )
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert formatted == expected
+    assert format_source(formatted, "sample.trlc") == formatted
+    assert _signature(source) == _signature(formatted)
+
+
+def test_keeps_spaces_around_identifier_tuple_separator():
+    source = "package Samples\nItem sample{value=1 units 2}\n"
+
+    formatted = format_source(source, "sample.trlc")
+
+    assert "value = 1 units 2" in formatted
+
+
 def test_strips_trailing_spaces_after_last_token():
     source = "package Samples\nItem sample {\n    x = 1\n}  \t\n\n"
 
