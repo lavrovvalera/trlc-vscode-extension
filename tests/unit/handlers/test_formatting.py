@@ -122,6 +122,15 @@ def test_uses_document_indentation_options():
     assert formatted == "package Samples\nItem sample {\n\tx = 1\n}\n"
 
 
+def test_strips_trailing_spaces_after_last_token():
+    source = "package Samples\nItem sample {\n    x = 1\n}  \t\n\n"
+
+    assert (
+        format_source(source, "sample.trlc")
+        == "package Samples\nItem sample {\n    x = 1\n}\n\n"
+    )
+
+
 def test_preserves_header_and_multiline_array_layout_with_crlf():
     source = (
         "/* header */\r\npackage Samples\r\nimport Types\r\n\r\n"

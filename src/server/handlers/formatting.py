@@ -175,7 +175,7 @@ def _render(
         )
         parts.append(location.text())
         previous_end = location.end_pos + 1
-    parts.append(source[previous_end:])
+    parts.extend(_LINE_BREAK.findall(source[previous_end:]))
     return "".join(parts)
 
 
