@@ -6,12 +6,12 @@
 #
 # The TRLC VSCode Extension is free software: you can redistribute it
 # and/or modify it under the terms of the GNU General Public License
-# as published by the Free Software Foundation, either version 3 of the
-# License, or (at your option) any later version.
+# as published by the Free Software Foundation, either version 3 of
+# the License, or (at your option) any later version.
 #
 # The TRLC VSCode Extension is distributed in the hope that it will be
-# useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+# of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 # General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -108,12 +108,11 @@ async def test_outline_is_document_local_and_follows_unsaved_edits(
     ]
     await _assert_record_outline(client, sample_uri, shift=0)
 
-    clear_diagnostics(client, sample_uri)
-    change_document(
-        client,
-        sample_uri,
-        RECORDS.replace("package Types\n", "package Types\nItem broken\n"),
+    broken = RECORDS.replace(
+        'section "Outer"', 'Item unfinished {\nsection "Outer"'
     )
+    clear_diagnostics(client, sample_uri)
+    change_document(client, sample_uri, broken)
     assert any(
         diagnostic.severity == types.DiagnosticSeverity.Error
         for diagnostic in await wait_for_diagnostics(client, sample_uri)
