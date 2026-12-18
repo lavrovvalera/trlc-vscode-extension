@@ -21,11 +21,15 @@
 
 # pylint: disable=missing-function-docstring
 
+from unittest.mock import Mock
+
 import trlc.errors
 import trlc.lexer
+from lsprotocol import types
+from pygls.workspace.position_codec import PositionCodec
 from trlc.trlc import Source_Manager
 
-from server.handlers.formatting import format_source
+from server.handlers.formatting import format_source, register
 
 
 def _signature(source):
@@ -148,3 +152,31 @@ def test_does_not_format_lexically_or_structurally_malformed_source():
         == mismatched_delimiters
     )
     assert format_source(unclosed_comment, "sample.trlc") == unclosed_comment
+
+
+def test_handler_formats_buffer_with_utf16_end_position(fake_ls):
+    source = 'package Samples\r\nItem example{label="value"} // \U0001f642'
+    register(fake_ls)
+    fake_ls.workspace.get_text_document.side_effect = lambda _uri: Mock(
+        source=source, position_codec=PositionCodec()
+    )
+    handler = fake_ls.get_handler(types.TEXT_DOCUMENT_FORMATTING)
+    options = types.FormattingOptions(tab_size=2, insert_spaces=True)
+    edits = handler(
+        fake_ls,
+        types.DocumentFormattingParams(
+            types.TextDocumentIdentifier(uri="file:///sample.trlc"), options
+        ),
+    )
+    assert edits == [
+        types.TextEdit(
+            types.Range(types.Position(0, 0), types.Position(1, 33)),
+            'package Samples\r\nItem example {\r\n  label = "value"\r\n} // \U0001f642',
+        )
+    ]
+    assert not handler(
+        fake_ls,
+        types.DocumentFormattingParams(
+            types.TextDocumentIdentifier(uri="file:///types.rsl"), options
+        ),
+    )

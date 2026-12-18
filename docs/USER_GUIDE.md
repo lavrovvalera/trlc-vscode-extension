@@ -34,6 +34,19 @@ bodies, and multiline strings and arrays. Complete folds can still be available
 when a syntax error prevents parsing. To use indentation-based folding instead,
 set VS Code's `editor.foldingStrategy` to `indentation`.
 
+### Formatting
+
+Run **Format Document** on a `.trlc` file to normalize indentation and spacing
+and put each record field on its own line. The formatter uses the editor's
+tab size and spaces-or-tabs setting. It preserves field order, comment and
+string contents, and existing line breaks within multiline values.
+
+Formatting runs only when requested by the editor, for example with
+**Format Document** or with `editor.formatOnSave` enabled. The formatter
+returns no changes if lexing fails, delimiters are unbalanced, or the edit
+would change the token stream. Formatting a selection, `.rsl` files, and
+`.trlc.md` files is not supported.
+
 ## Why Parse Modes Exist
 
 TRLC only checks for duplicate/clashing definitions and resolves

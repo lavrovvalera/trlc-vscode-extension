@@ -23,8 +23,18 @@ import logging
 import re
 from io import StringIO
 
+from lsprotocol.types import (
+    TEXT_DOCUMENT_FORMATTING,
+    DocumentFormattingParams,
+    Position,
+    Range,
+    TextEdit,
+)
 from trlc.errors import Message_Handler, TRLC_Error
 from trlc.lexer import Token, TRLC_Lexer
+
+from ..server_protocol import ServerProtocol
+from ..token_utils import path_from_uri
 
 LOGGER = logging.getLogger(__name__)
 _DELIMITER_PAIRS = {
@@ -202,3 +212,44 @@ def format_source(
         LOGGER.debug("Skipping format: token stream would change")
         return source
     return formatted
+
+
+def register(server: ServerProtocol) -> None:
+    """Register whole-document formatting for TRLC record files."""
+
+    @server.feature(TEXT_DOCUMENT_FORMATTING)
+    def document_formatting(
+        ls, params: DocumentFormattingParams
+    ) -> list[TextEdit]:
+        uri = params.text_document.uri
+        path = path_from_uri(uri)
+        if not path or not path.endswith(".trlc"):
+            return []
+
+        options = params.options
+        if options.tab_size <= 0:
+            LOGGER.warning("Skipping format: tab size must be positive")
+            return []
+
+        document = ls.workspace.get_text_document(uri)
+        try:
+            source = document.source
+        except OSError as error:
+            LOGGER.debug("Skipping format: cannot read %s: %s", uri, error)
+            return []
+        formatted = format_source(
+            source,
+            path,
+            tab_size=options.tab_size,
+            insert_spaces=options.insert_spaces,
+        )
+        if formatted == source:
+            return []
+
+        end = Position(
+            line=source.count("\n"),
+            character=document.position_codec.client_num_units(
+                source.rsplit("\n", 1)[-1]
+            ),
+        )
+        return [TextEdit(Range(Position(0, 0), end), formatted)]
