@@ -29,7 +29,7 @@ from lsprotocol.types import (
     MarkupKind,
     TextDocumentPositionParams,
 )
-from trlc.lexer import Source_Reference
+from trlc.lexer import Source_Reference, Token
 
 from ..server_protocol import ServerProtocol
 from ..token_utils import (
@@ -59,14 +59,16 @@ def _type_label(declared_type: trlc.ast.Type) -> str:
 
 
 def _component_contents(
-    ls: ServerProtocol, token, component: trlc.ast.Composite_Component
+    ls: ServerProtocol, token: Token, component: trlc.ast.Composite_Component
 ) -> Optional[MarkupContent]:
     if token.ast_link is None:
         return None
     location = component.location
     if isinstance(location, Source_Reference):
-        live_source = ls.fh.snapshot().get(uri_from_file(location.file_name))
-        if live_source is not None and live_source != location.lexer.content:
+        doc = ls.workspace.text_documents.get(
+            uri_from_file(location.file_name)
+        )
+        if doc is not None and doc.source != location.lexer.content:
             return None
     optional = "yes" if component.optional else "no"
     text = f"Type: {_type_label(component.n_typ)}\nOptional: {optional}"

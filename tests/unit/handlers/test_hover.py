@@ -33,6 +33,7 @@ Token positions (0-based LSP lines/cols) in types.rsl:
 # pylint: disable=redefined-outer-name  # pytest fixture names must match the fixture function name for injection
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import trlc.errors
@@ -137,9 +138,12 @@ type Req {
     summary "Short label." optional String
 }
 
+type Alternative { value Integer }
+
 type CompReq extends Req {
     derived_from "Feature behind this record." Req
     labels optional String [0 .. *]
+    related [Req, Alternative] [1 .. 3]
 }
 """
 
@@ -156,6 +160,7 @@ CompReq CompB {
     derived_from = FeatA
     summary = "Local summary."
     labels = ["one"]
+    related = [FeatA]
 }
 """
 
@@ -197,6 +202,7 @@ def req_ls(req_parsed):
         (9, "ReqPkg.Req", "no", "Feature behind this record."),
         (10, "String", "yes", "Short label."),
         (11, "String [0 .. *]", "yes", ""),
+        (12, "[ReqPkg.Req, ReqPkg.Alternative] [1 .. 3]", "no", ""),
     ],
 )
 def test_field_hover_shows_declared_schema(
@@ -231,8 +237,8 @@ def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
     schema_uri = uri_from_file(
         os.path.join(os.path.dirname(trlc_file), "req.rsl")
     )
-    ls.fh.update_files(
-        schema_uri, REQ_RSL.replace("optional String", "optional Integer")
+    ls.workspace.text_documents[schema_uri] = SimpleNamespace(
+        source=REQ_RSL.replace("optional String", "optional Integer")
     )
     hover_mod.register(ls)
     request = ls.get_handler(TEXT_DOCUMENT_HOVER)

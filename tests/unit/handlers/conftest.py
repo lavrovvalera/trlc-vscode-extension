@@ -177,6 +177,7 @@ class FakeLanguageServer(HandlerRegistryMixin):
     def __post_init__(self):
         self.refs = ReferenceResolver()
         self.workspace.get_text_document.side_effect = self._get_text_document
+        self.workspace.text_documents = {}
 
     def _get_text_document(self, uri):
         return MagicMock(source=self._uri_contents.get(uri, ""))
@@ -220,6 +221,7 @@ class FakeLanguageServer(HandlerRegistryMixin):
         """Register *uri* as open in *scope_id*, creating the scope's
         ParseContext (with *vsm*) if this is the first file opened in it."""
         self._uri_contents[uri] = content
+        self.workspace.text_documents[uri] = self._get_text_document(uri)
 
         def factory():
             return ParseContext(
