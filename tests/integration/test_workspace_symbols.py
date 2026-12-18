@@ -25,7 +25,12 @@ from pytest_lsp import LanguageClient
 
 from server.token_utils import uri_from_file
 
-from .lsp_helpers import open_document, wait_for_diagnostics
+from .lsp_helpers import (
+    change_document,
+    clear_diagnostics,
+    open_document,
+    wait_for_diagnostics,
+)
 
 
 @pytest.fixture
@@ -75,4 +80,19 @@ async def test_workspace_record_search(client, workspace):  # pylint: disable=re
     assert item.location == types.Location(
         uris["Library.One"],
         types.Range(types.Position(1, 5), types.Position(1, 11)),
+    )
+
+    uri = uris["Library.One"]
+    clear_diagnostics(client, uri)
+    change_document(
+        client, uri, "package Library.One\n\nItem Renamed { value = 3 }\n"
+    )
+    assert not any(
+        diagnostic.severity == types.DiagnosticSeverity.Error
+        for diagnostic in await wait_for_diagnostics(client, uri)
+    )
+    assert not await _search(client, "Library.One.Shared")
+    (renamed,) = await _search(client, "Library.One.Renamed")
+    assert renamed.location == types.Location(
+        uri, types.Range(types.Position(2, 5), types.Position(2, 12))
     )
