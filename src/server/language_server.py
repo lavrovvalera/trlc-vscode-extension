@@ -56,6 +56,7 @@ from .handlers import (
     rename,
     semantic_tokens,
     status,
+    workspace_symbols,
 )
 from .logging_config import attach_output_channel_handler, level_from_name
 from .parse_context import ParseContext
@@ -109,6 +110,7 @@ class TrlcLanguageServer(LanguageServer):
             rename,
             semantic_tokens,
             status,
+            workspace_symbols,
         )
         for mod in handler_modules:
             mod.register(self)

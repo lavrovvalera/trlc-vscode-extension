@@ -27,6 +27,9 @@ in isolation.
 
 import logging
 import os
+import re
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
@@ -35,10 +38,33 @@ import trlc.errors
 import trlc.lexer
 from lsprotocol.types import Location, Position, Range
 from pygls.uris import from_fs_path, to_fs_path
+from pygls.workspace.position_codec import PositionCodec
 
 from .parse_guard import ensure_parsed, normalize_fs_path
 
 LOGGER = logging.getLogger(__name__)
+_LINE_BREAK = re.compile(r"\r\n|[\r\n]")
+
+
+def position_mapper(
+    source: str, codec: PositionCodec
+) -> Callable[[int], Position]:
+    """Map TRLC source offsets to positions in the negotiated LSP encoding."""
+    starts = [0, *(match.end() for match in _LINE_BREAK.finditer(source))]
+    ascii_source = source.isascii()
+
+    def position_at(offset: int) -> Position:
+        line = bisect_right(starts, offset) - 1
+        start = starts[line]
+        column = (
+            offset - start
+            if ascii_source
+            else codec.client_num_units(source[start:offset])
+        )
+        return Position(line, column)
+
+    return position_at
+
 
 # ---------------------------------------------------------------------------
 # LSP Semantic Token Types
