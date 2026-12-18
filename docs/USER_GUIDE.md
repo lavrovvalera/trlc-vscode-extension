@@ -15,8 +15,11 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   underlines and in the Problems panel.
 - **Auto-completion** — suggests known symbols (types, records, etc.) as
   you type.
-- **Hover** — shows a symbol's user-written description when you hover
-  over it.
+- **Hover** — hover over a field name (for example, `count` in `count = 2`)
+  to see its declared type, whether it is optional, and any documentation
+  from the schema. This also works for inherited fields. If the server
+  cannot resolve the field from the current parse, it does not guess.
+  Other symbols can show their user-written description.
 - **Go to Type Definition** — jump from a usage to where a type is
   declared.
 - **Find All References** — list every place a symbol is used (requires
