@@ -29,8 +29,14 @@ async def test_formatting_uses_unsaved_buffer(client, sample_uri):
     capabilities = client.initialize_result.capabilities
     assert capabilities.document_formatting_provider
     assert not capabilities.document_range_formatting_provider
-    source = "package Samples\nItem example{x=1}\n"
-    expected = "package Samples\nItem example {\n\tx = 1\n}\n"
+    source = (
+        'package Types\nsection "Group" {\n\n'
+        "MyRecord example{x=1 y=2 c=Color.Red}\n}\n"
+    )
+    expected = (
+        'package Types\nsection "Group" {\n\tMyRecord example {\n'
+        "\t\tx = 1\n\t\ty = 2\n\t\tc = Color.Red\n\t}\n}\n"
+    )
     open_document(client, sample_uri, source)
     params = types.DocumentFormattingParams(
         types.TextDocumentIdentifier(uri=sample_uri),
@@ -39,7 +45,7 @@ async def test_formatting_uses_unsaved_buffer(client, sample_uri):
     edits = await client.text_document_formatting_async(params)
     assert list(edits) == [
         types.TextEdit(
-            types.Range(types.Position(0, 0), types.Position(2, 0)), expected
+            types.Range(types.Position(0, 0), types.Position(5, 0)), expected
         )
     ]
     change_document(client, sample_uri, expected, version=2)
@@ -48,7 +54,7 @@ async def test_formatting_uses_unsaved_buffer(client, sample_uri):
     change_document(
         client,
         sample_uri,
-        'package Samples\nItem example{x="unfinished',
+        'package Types\nMyRecord example{x="unfinished',
         version=3,
     )
     assert not await client.text_document_formatting_async(params)

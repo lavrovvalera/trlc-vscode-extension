@@ -127,6 +127,26 @@ def _starts_line(tokens: list[Token], index: int, top_level: bool) -> bool:
     return False
 
 
+def _opens_section(tokens: list[Token], index: int) -> bool:
+    if tokens[index].kind != "C_BRA":
+        return False
+
+    header = (
+        tokens[i]
+        for i in range(index - 1, -1, -1)
+        if tokens[i].kind != "COMMENT"
+    )
+    title = next(header, None)
+    keyword = next(header, None)
+    return (
+        title is not None
+        and title.kind == "STRING"
+        and keyword is not None
+        and keyword.kind == "KEYWORD"
+        and keyword.value == "section"
+    )
+
+
 def _gap(
     source_gap: str,
     tokens: list[Token],
@@ -136,6 +156,8 @@ def _gap(
 ) -> str:
     breaks = _LINE_BREAK.findall(source_gap)
     if breaks:
+        if len(breaks) > 1 and _opens_section(tokens, index - 1):
+            return breaks[0] + indentation
         return "".join(breaks) + indentation
     if _starts_line(tokens, index, not indentation):
         return eol + indentation

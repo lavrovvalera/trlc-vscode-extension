@@ -147,6 +147,29 @@ def test_preserves_header_and_multiline_array_layout_with_crlf():
     assert format_source(expected, "sample.trlc", tab_size=2) == expected
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_removes_blank_lines_only_after_section_openings(eol):
+    source = (
+        'package Samples\nsection "Outer" {\n \t\n'
+        '    section "Inner" /* heading */ {\n\n\n'
+        "        // Records\n"
+        "        Item first {\n\n"
+        "            value = 1\n        }\n\n"
+        "        Item second {}\n    }\n}\n"
+    ).replace("\n", eol)
+    expected = (
+        'package Samples\nsection "Outer" {\n'
+        '    section "Inner" /* heading */ {\n'
+        "        // Records\n"
+        "        Item first {\n\n"
+        "            value = 1\n        }\n\n"
+        "        Item second {}\n    }\n}\n"
+    ).replace("\n", eol)
+
+    assert format_source(source, "sample.trlc") == expected
+    assert format_source(expected, "sample.trlc") == expected
+
+
 def test_does_not_format_lexically_or_structurally_malformed_source():
     lexically_malformed = 'Item sample { value = "unterminated\n'
     unclosed_brace = "Item sample { value=1\n"

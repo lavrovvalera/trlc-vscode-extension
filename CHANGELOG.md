@@ -12,6 +12,11 @@ All notable changes to the TRLC VSCode Extension are documented here.
 - Added native whole-document formatting for `.trlc` files, preserving comments
   and multiline strings.
 
+### Bug Fixes
+
+- Remove blank lines after section opening braces while preserving blank lines
+  between records.
+
 ### Build
 
 - Skip the optional `keytar` native build, which is not needed to package the extension.

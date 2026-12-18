@@ -39,7 +39,9 @@ set VS Code's `editor.foldingStrategy` to `indentation`.
 Run **Format Document** on a `.trlc` file to normalize indentation and spacing
 and put each record field on its own line. The formatter uses the editor's
 tab size and spaces-or-tabs setting. It preserves field order, comment and
-string contents, and existing line breaks within multiline values.
+string contents, and existing line breaks within multiline values. It removes
+blank lines directly after a section's opening `{` and keeps blank lines
+between records.
 
 Formatting runs only when requested by the editor, for example with
 **Format Document** or with `editor.formatOnSave` enabled. The formatter
