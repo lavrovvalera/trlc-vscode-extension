@@ -86,6 +86,11 @@ async def test_outline_is_document_local_and_follows_unsaved_edits(
     assert client.initialize_result.capabilities.document_symbol_provider
     open_document(client, types_uri, SCHEMA, language_id="rsl")
     open_document(client, sample_uri, RECORDS)
+    schema_diagnostics = await wait_for_diagnostics(client, types_uri)
+    assert not any(
+        diagnostic.severity == types.DiagnosticSeverity.Error
+        for diagnostic in schema_diagnostics
+    )
     assert not any(
         diagnostic.severity == types.DiagnosticSeverity.Error
         for diagnostic in await wait_for_diagnostics(client, sample_uri)
