@@ -27,6 +27,20 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   up to date; click it to see and open every file currently in that
   scope (same as **TRLC: Show Files In Scope** below).
 
+### Outline and breadcrumbs
+
+Open **Outline** in the Explorer, use the editor breadcrumbs, or run
+**Go to Symbol in Editor** (`Ctrl+Shift+O` on Windows/Linux, `Cmd+Shift+O`
+on macOS). In `.trlc` files the outline shows nested sections and records,
+with each record's type as detail. In `.rsl` files it shows record types,
+tuples, enums, and check blocks. Use VS Code's Outline symbol filters or
+`breadcrumbs.enabled` to customize these views.
+
+The outline uses the current file, including unsaved edits, regardless of
+parse mode. Complete blocks can still appear when a syntax error prevents
+parsing. A lexing error, such as an unterminated string, may hide entries
+after the error.
+
 ### Folding
 
 Use the gutter controls to fold records, sections, RSL declaration and check

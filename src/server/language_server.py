@@ -47,6 +47,7 @@ from .file_handler import File_Handler
 from .handlers import (
     code_actions,
     completion,
+    document_symbols,
     folding,
     formatting,
     hover,
@@ -100,6 +101,7 @@ class TrlcLanguageServer(LanguageServer):
             lifecycle,
             code_actions,
             completion,
+            document_symbols,
             folding,
             formatting,
             navigation,
