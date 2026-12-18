@@ -41,6 +41,22 @@ parse mode. Complete blocks can still appear when a syntax error prevents
 parsing. A lexing error, such as an unterminated string, may hide entries
 after the error.
 
+### Workspace record search
+
+Open a TRLC file to start the language server, then run **Go to Symbol in
+Workspace** (`Ctrl+T` on Windows/Linux, `Cmd+T` on macOS, or `#` in Quick Open).
+Type part of a record name or a package-qualified name such as `Library.Example`.
+Matching is case-insensitive. Results show the package and file; selecting one
+jumps to the record declaration.
+
+Search uses the latest published parse results for active scopes, across
+workspace folders. The configured parse mode determines which files each
+scope includes; search does not start a parse or discover new files. Recent
+edits appear when their parse result is published, and records the parser
+cannot recover may be absent. An empty query returns no TRLC records, and
+each query returns at most 100 distinct declarations. Narrow the name or
+include its package if the result you want is not listed.
+
 ### Folding
 
 Use the gutter controls to fold records, sections, RSL declaration and check
