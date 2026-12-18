@@ -39,6 +39,8 @@ import trlc.errors
 import trlc.trlc
 from lsprotocol.types import (
     TEXT_DOCUMENT_HOVER,
+    MarkupContent,
+    MarkupKind,
     Position,
     TextDocumentIdentifier,
     TextDocumentPositionParams,
@@ -131,12 +133,13 @@ REQ_RSL = """\
 package ReqPkg
 
 type Req {
-    description String
-    summary optional String
+    description "Long explanation." String
+    summary "Short label." optional String
 }
 
 type CompReq extends Req {
-    derived_from Req
+    derived_from "Feature behind this record." Req
+    labels optional String [0 .. *]
 }
 """
 
@@ -151,6 +154,8 @@ Req FeatA {
 CompReq CompB {
     description = "Comp B shall do Y."
     derived_from = FeatA
+    summary = "Local summary."
+    labels = ["one"]
 }
 """
 
@@ -184,6 +189,54 @@ def req_ls(req_parsed):
     ls = FakeLanguageServer()
     ls.open_scope("req-scope", uri_from_file(trlc_file), REQ_TRLC, vsm)
     return ls, trlc_file
+
+
+@pytest.mark.parametrize(
+    ("line", "type_label", "optional", "doc"),
+    [
+        (9, "ReqPkg.Req", "no", "Feature behind this record."),
+        (10, "String", "yes", "Short label."),
+        (11, "String [0 .. *]", "yes", ""),
+    ],
+)
+def test_field_hover_shows_declared_schema(
+    req_ls, line, type_label, optional, doc
+):
+    ls, trlc_file = req_ls
+    hover_mod.register(ls)
+    request = ls.get_handler(TEXT_DOCUMENT_HOVER)
+    result = request(ls, _hover_params(uri_from_file(trlc_file), line, 5))
+    expected = f"Type: {type_label}\nOptional: {optional}"
+    if doc:
+        expected += f"\n\n{doc}"
+    assert result.contents == MarkupContent(MarkupKind.PlainText, expected)
+
+
+def test_field_hover_does_not_use_stale_assignment_link(req_ls):
+    ls, trlc_file = req_ls
+    uri = uri_from_file(trlc_file)
+    ls.workspace.get_text_document.side_effect = None
+    ls.workspace.get_text_document.return_value.source = REQ_TRLC.replace(
+        'summary = "Local summary."', 'unknown = "Local summary."'
+    )
+    hover_mod.register(ls)
+    assert (
+        ls.get_handler(TEXT_DOCUMENT_HOVER)(ls, _hover_params(uri, 10, 5))
+        is None
+    )
+
+
+def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
+    ls, trlc_file = req_ls
+    schema_uri = uri_from_file(
+        os.path.join(os.path.dirname(trlc_file), "req.rsl")
+    )
+    ls.fh.update_files(
+        schema_uri, REQ_RSL.replace("optional String", "optional Integer")
+    )
+    hover_mod.register(ls)
+    request = ls.get_handler(TEXT_DOCUMENT_HOVER)
+    assert request(ls, _hover_params(uri_from_file(trlc_file), 10, 5)) is None
 
 
 class TestHoverOnRecordObject:
