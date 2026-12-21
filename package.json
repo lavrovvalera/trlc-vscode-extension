@@ -143,12 +143,22 @@
                 },
                 "trlcServer.bazel.ruleClasses": {
                     "scope": "resource",
+                    "type": ["array", "null"],
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": null,
+                    "description": "Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner.",
+                    "deprecationMessage": "Remove this setting to discover eligible Bazel owners automatically."
+                },
+                "trlcServer.bazel.ignoredOwnerClasses": {
+                    "scope": "application",
                     "type": "array",
                     "items": {
                         "type": "string"
                     },
-                    "default": ["_trlc_specification", "_trlc_requirement", "_trlc_rst", "_score_requirements_rule", "feature_requirements", "component_requirements", "assumed_system_requirements", "fmea"],
-                    "description": "Bazel rule class names (internal/private rule names from trlc.bzl) to include in parseMode: bazel discovery. Customize for third-party TRLC macros."
+                    "default": [],
+                    "description": "Additional Bazel rule classes to exclude from automatic owner discovery."
                 },
                 "trlcServer.bazel.useSharedServer": {
                     "scope": "resource",

@@ -34,6 +34,8 @@ import pytest
 from server.bazel import (
     BazelManagerCache,
     BazelQueryError,
+    BazelTarget,
+    BazelTargetClosure,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
 )
@@ -43,6 +45,19 @@ from server.server_config import ServerConfig
 from server.token_utils import uri_from_file
 
 from .conftest import patch_build_target_manager_failure
+
+
+def _owner_manager(root, labels):
+    return SimpleNamespace(
+        workspace_root=str(root),
+        direct_owners=lambda _: (
+            [BazelTarget(label, "", "", "private") for label in labels],
+            None,
+        ),
+        files_for_target=lambda label: BazelTargetClosure(
+            ["types.rsl", "more.trlc"] if label == "//a:x" else ["types.rsl"]
+        ),
+    )
 
 
 class TestResolveBazelTarget:
@@ -57,6 +72,7 @@ class TestResolveBazelTarget:
             workspace=SimpleNamespace(folders={}),
             store=ContextStore(),
             bazel_cache=BazelManagerCache(),
+            bazel_discovery={},
             get_config_for_uri=lambda _uri: config or ServerConfig(),
             work_done_progress=SimpleNamespace(
                 create=lambda _token: None,
@@ -76,9 +92,7 @@ class TestResolveBazelTarget:
         file_path.parent.mkdir()
         file_path.write_text("package A\n")
 
-        fake_manager = SimpleNamespace(
-            targets_for_file=lambda _fp: ["//pkg:feature_requirements"]
-        )
+        fake_manager = _owner_manager(tmp_path, ["//pkg:feature_requirements"])
         server = self._server_stub()
         with patch(
             "server.bazel.build_target_manager",
@@ -92,28 +106,27 @@ class TestResolveBazelTarget:
         # Then: it resolves to that target's label
         assert result == "//pkg:feature_requirements"
 
-    def test_file_owned_by_no_target_returns_none(self, tmp_path):
-        """A file that exists in a Bazel workspace but isn't listed in any
-        target's srcs falls back (caller then uses directory-scoped
-        parsing)."""
+    def test_file_owned_by_no_target_does_not_fall_back(self, tmp_path):
+        """A file with no owner is left unbound in a Bazel workspace."""
         # Given: a Bazel workspace, and a manager reporting no owning target
         (tmp_path / "WORKSPACE").write_text("")
         file_path = tmp_path / "untracked.trlc"
         file_path.write_text("package A\n")
 
-        fake_manager = SimpleNamespace(targets_for_file=lambda _fp: [])
+        fake_manager = _owner_manager(tmp_path, [])
         server = self._server_stub()
         with patch(
             "server.bazel.build_target_manager",
             return_value=fake_manager,
         ):
-            # When: resolving the file's Bazel target
-            result = TrlcLanguageServer._resolve_bazel_target(
-                server, uri_from_file(str(file_path))
-            )
-
-        # Then: resolution returns None (caller falls back to directory mode)
-        assert result is None
+            with pytest.raises(BazelUnavailable, match="not part of any"):
+                TrlcLanguageServer._resolve_bazel_target(
+                    server, uri_from_file(str(file_path))
+                )
+        assert (
+            server.bazel_discovery[uri_from_file(str(file_path))].outcome
+            == "noOwner"
+        )
 
     def test_nested_module_uses_same_manager_as_outer_folder(self, tmp_path):
         (tmp_path / "MODULE.bazel").touch()
@@ -122,9 +135,7 @@ class TestResolveBazelTarget:
         (nested / "MODULE.bazel").touch()
         server = self._server_stub()
         server.workspace.folders = {tmp_path.as_uri(): "outer"}
-        manager = SimpleNamespace(
-            targets_for_file=lambda _: ["//:requirements"]
-        )
+        manager = _owner_manager(tmp_path, ["//:requirements"])
         with patch(
             "server.bazel.build_target_manager", return_value=manager
         ) as build:
@@ -214,23 +225,21 @@ class TestResolveBazelTarget:
         mock_build.assert_called_once()
         assert len(server.shown_messages) == 1
 
-    def test_multiple_owning_targets_pick_shortest_label_deterministically(
+    def test_multiple_owning_targets_rank_by_closure_size_then_label(
         self, tmp_path
     ):
-        """A file shared by several targets (e.g. a spec included by
-        multiple requirement targets) must always resolve to the same
-        target label — the shortest one, tie-broken lexically."""
-        # Given: a file owned by three targets of differing label length
+        """Rank by parse-file count first, and label on a tie."""
         (tmp_path / "WORKSPACE").write_text("")
         file_path = tmp_path / "shared.rsl"
         file_path.write_text("package Shared\n")
 
-        fake_manager = SimpleNamespace(
-            targets_for_file=lambda _fp: [
+        fake_manager = _owner_manager(
+            tmp_path,
+            [
                 "//pkg/long/path:feature_requirements",
                 "//a:x",
                 "//b:y",
-            ]
+            ],
         )
         server = self._server_stub()
         with patch(
@@ -242,8 +251,7 @@ class TestResolveBazelTarget:
                 server, uri_from_file(str(file_path))
             )
 
-        # Then: the shortest label wins deterministically
-        assert result == "//a:x"
+        assert result == "//b:y"
 
     def test_manager_is_cached_across_calls_for_same_workspace(self, tmp_path):
         """The (expensive, subprocess-backed) manager is built once per
@@ -254,9 +262,7 @@ class TestResolveBazelTarget:
         file_path = tmp_path / "a.trlc"
         file_path.write_text("package A\n")
 
-        fake_manager = SimpleNamespace(
-            targets_for_file=lambda _fp: ["//pkg:x"]
-        )
+        fake_manager = _owner_manager(tmp_path, ["//pkg:x"])
         server = self._server_stub()
         with patch(
             "server.bazel.build_target_manager",

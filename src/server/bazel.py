@@ -41,17 +41,17 @@ from typing import (
     TYPE_CHECKING,
     Callable,
     Dict,
+    Generic,
     List,
     NoReturn,
     Optional,
-    Set,
-    Tuple,
+    TypeVar,
 )
 
 from lsprotocol.types import MessageType, ShowMessageParams
 
 from .parse_guard import normalize_fs_path
-from .server_config import DEFAULT_TRLC_RULE_CLASSES, ServerConfig
+from .server_config import ServerConfig
 
 LOGGER = logging.getLogger(__name__)
 
@@ -175,15 +175,6 @@ class BazelTarget:  # pylint: disable=too-many-instance-attributes
     macro: Optional[str] = None
 
 
-@dataclass
-class BazelTargetFiles:
-    """A Bazel target plus its resolved parse-relevant file set."""
-
-    target: BazelTarget
-    # Absolute paths to all files needed to parse this target
-    absolute_srcs: List[str]
-
-
 #: POSIX only (see _run_bazel) - Windows native launchers need PYTHONPATH.
 _PYTHON_ENV_VARS_TO_STRIP = (
     "PYTHONPATH",
@@ -204,19 +195,13 @@ class BazelClient:
         self,
         workspace_root: str,
         bazel_executable: str = "bazel",
-        rule_classes: Optional[List[str]] = None,
         use_shared_server: bool = False,
         query_timeout_seconds: int = DEFAULT_QUERY_TIMEOUT_SECONDS,
     ):
         self.workspace_root = os.path.abspath(workspace_root)
         self.bazel_executable = bazel_executable
-        self.rule_classes = rule_classes or list(DEFAULT_TRLC_RULE_CLASSES)
         self.use_shared_server = use_shared_server
         self.query_timeout_seconds = query_timeout_seconds
-        self._discovery: Optional[Tuple[List[BazelTarget], Optional[str]]] = (
-            None
-        )
-        self._query_lock = threading.Lock()
 
     @property
     def _query_output_base(self) -> Optional[str]:
@@ -302,40 +287,6 @@ class BazelClient:
             return None
         return candidate
 
-    def find_trlc_targets(self) -> List[BazelTarget]:
-        """Return all TRLC Bazel targets; cached after first call."""
-        with self._query_lock:
-            if self._discovery is not None:
-                return list(self._discovery[0])
-
-            rule_pattern = "|".join(sorted(self.rule_classes))
-            # Raises BazelQueryError on failure; an empty (but successful)
-            # query result is a valid "no targets" answer, not an error.
-            result = self._run_bazel_query_xml(
-                f'kind("{rule_pattern}", //...)'
-            )
-            targets = (
-                _parse_xml_targets(result.xml, self.rule_classes)
-                if result.xml
-                else []
-            )
-            self._discovery = (targets, result.warning)
-            LOGGER.info(
-                "Bazel discovery returned %d TRLC targets", len(targets)
-            )
-            return list(targets)
-
-    @property
-    def discovery_warning(self) -> Optional[str]:
-        """Warning from the cached discovery, if it was partial."""
-        with self._query_lock:
-            return self._discovery[1] if self._discovery is not None else None
-
-    def clear_cache(self):
-        """Discard cached target list so next call re-queries."""
-        with self._query_lock:
-            self._discovery = None
-
     def package_file_label(self, path: str) -> Optional[str]:
         """Return the source label relative to the nearest enclosing BUILD."""
         root = os.path.abspath(self.workspace_root)
@@ -375,6 +326,11 @@ class BazelClient:
         result = self._run_bazel_query_xml(
             f'same_pkg_direct_rdeps("{file_label}")'
         )
+        errors = (result.partial_error or "").splitlines()
+        if len(errors) == 1 and errors[0].startswith(
+            f"ERROR: Skipping '{file_label}': no such target "
+        ):
+            return [], None
         return (
             _parse_xml_targets(result.xml)
             if result.xml or not result.warning
@@ -590,174 +546,104 @@ def _list_attr_from_elem(rule_elem: ET.Element, attr_name: str) -> List[str]:
     return values
 
 
-class BazelTargetManager:
-    """Maps Bazel target labels to parse inputs."""
+_T = TypeVar("_T")
 
-    def __init__(
-        self,
-        bazel_client: BazelClient,
-        workspace_root: str,
-    ):
+
+@dataclass
+class _QuerySlot(Generic[_T]):
+    ready: threading.Event = field(default_factory=threading.Event)
+    result: _T | None = None
+    failure: _QueryFailure | None = None
+    stale: bool = False
+
+
+class _QueryCache(Generic[_T]):
+    """Single-flight per label, with invalidation that never waits on Bazel."""
+
+    def __init__(self, timeout: float):
+        self._lock = threading.Lock()
+        self._entries: dict[str, _QuerySlot[_T]] = {}
+        self._timeout = timeout
+
+    def get(self, key: str, query: Callable[[], _T]) -> _T:
+        """Return the current result, or re-query if invalidated in flight."""
+        while True:
+            with self._lock:
+                slot = self._entries.get(key)
+                previous = (
+                    slot.failure if slot and slot.ready.is_set() else None
+                )
+                run = slot is None or (
+                    previous is not None and previous.can_retry()
+                )
+                if run:
+                    slot = self._entries[key] = _QuerySlot()
+            if run:
+                try:
+                    slot.result = query()
+                except BazelUnavailable as error:
+                    slot.failure = _QueryFailure.capture(error, previous)
+                finally:
+                    with self._lock:
+                        if slot.stale or (
+                            slot.result is None and slot.failure is None
+                        ):
+                            slot.stale = True
+                            del self._entries[key]
+                        slot.ready.set()
+            elif not slot.ready.wait(self._timeout):
+                raise BazelQueryError(
+                    f"Timed out waiting for Bazel query: {key}"
+                )
+            with self._lock:
+                if slot.stale or self._entries.get(key) is not slot:
+                    continue
+                if slot.failure:
+                    slot.failure.reraise()
+                assert slot.result is not None
+                return slot.result
+
+    def invalidate(self, affected: Callable[[str, _T | None], bool]) -> None:
+        """Drop affected entries or mark them stale while their query finishes."""
+        with self._lock:
+            for key, slot in list(self._entries.items()):
+                if affected(key, slot.result if slot.ready.is_set() else None):
+                    slot.stale = True
+                    if slot.ready.is_set():
+                        del self._entries[key]
+
+
+class BazelTargetManager:
+    """Cache direct owners per source label and resolved closures per owner."""
+
+    def __init__(self, bazel_client: BazelClient, workspace_root: str):
         self.bazel_client = bazel_client
         self.workspace_root = workspace_root
-        self._lock = threading.RLock()
-        self._targets: Dict[str, BazelTargetFiles] = {}
-        self._file_to_targets: Dict[str, List[str]] = {}
-        self._closure_lock = threading.Lock()
-        self._closures: Dict[str, BazelTargetClosure | _QueryFailure] = {}
+        timeout = bazel_client.query_timeout_seconds + 10
+        self._owners: _QueryCache[tuple[list[BazelTarget], str | None]] = (
+            _QueryCache(timeout)
+        )
+        self._closures: _QueryCache[BazelTargetClosure] = _QueryCache(timeout)
 
-    @property
-    def discovery_warning(self) -> Optional[str]:
-        """Warning for a partial workspace-wide target query, if any."""
-        return self.bazel_client.discovery_warning
-
-    @property
-    def targets(self) -> Dict[str, BazelTargetFiles]:
-        """Every built target, keyed by label."""
-        with self._lock:
-            return dict(self._targets)
-
-    @property
-    def file_to_targets(self) -> Dict[str, List[str]]:
-        """Every known file path, mapped to the target labels that own it."""
-        with self._lock:
-            return dict(self._file_to_targets)
-
-    def is_bazel_workspace(self) -> bool:
-        """Return True if the workspace root contains a Bazel workspace file."""
-        return self.bazel_client.is_bazel_workspace()
-
-    def build_targets(self) -> List[BazelTarget]:
-        """Discover all TRLC Bazel targets and build the file→target map."""
-        with self._lock:
-            if self._targets:
-                return [tf.target for tf in self._targets.values()]
-
-        if not self.bazel_client.is_bazel_workspace():
-            LOGGER.debug("Not a Bazel workspace; target build skipped")
-            return []
-
-        all_targets: Dict[str, BazelTarget] = {
-            t.label: t for t in self.bazel_client.find_trlc_targets()
-        }
-        targets: Dict[str, BazelTargetFiles] = {}
-        file_to_targets: Dict[str, List[str]] = {}
-
-        for label, _target in all_targets.items():
-            raw_paths = self._collect_files_for_target(
-                label, all_targets, visited=set()
-            )
-            seen: Set[str] = set()
-            unique_srcs: List[str] = []
-            for p in raw_paths:
-                norm = normalize_fs_path(p)
-                if norm not in seen:
-                    seen.add(norm)
-                    abs_p = os.path.abspath(p)
-                    if os.path.exists(abs_p):
-                        unique_srcs.append(abs_p)
-                    else:
-                        LOGGER.debug("Target file missing: %s", abs_p)
-
-            target_files = BazelTargetFiles(
-                target=all_targets[label], absolute_srcs=unique_srcs
-            )
-            targets[label] = target_files
-
-            for src_path in unique_srcs:
-                key = normalize_fs_path(src_path)
-                file_to_targets.setdefault(key, []).append(label)
-                LOGGER.debug("Mapped %s -> target %s", src_path, label)
-
-        with self._lock:
-            self._targets = targets
-            self._file_to_targets = file_to_targets
-
-        LOGGER.info("Built %d TRLC targets", len(targets))
-        return list(all_targets.values())
-
-    def _collect_files_for_target(
-        self,
-        label: str,
-        all_targets: Dict[str, BazelTarget],
-        visited: Set[str],
-    ) -> List[str]:
-        """Recursively collect all file paths needed to parse label."""
-        if label in visited:
-            return []
-        visited.add(label)
-
-        target = all_targets.get(label)
-        if target is None:
-            # The workspace-wide query doesn't index external targets.
-            # This ownership index is best effort; scope discovery will
-            # report failures from the owning target's full deps() query.
-            try:
-                return self.files_for_target(label).files
-            except BazelUnavailable:
-                return []
-
-        files: List[str] = []
-
-        for src_label in target.srcs:
-            path = self.bazel_client.label_to_abs_path(
-                src_label, self.workspace_root
-            )
-            if path:
-                files.append(path)
-
-        for spec_label in target.specs:
-            spec_target = all_targets.get(spec_label)
-            if spec_target:
-                for src_label in spec_target.srcs:
-                    path = self.bazel_client.label_to_abs_path(
-                        src_label, self.workspace_root
-                    )
-                    if path:
-                        files.append(path)
-            files.extend(
-                self._collect_files_for_target(
-                    spec_label, all_targets, visited
-                )
-            )
-
-        for dep_label in target.deps:
-            files.extend(
-                self._collect_files_for_target(dep_label, all_targets, visited)
-            )
-
-        return files
-
-    def targets_for_file(self, file_path: str) -> List[str]:
-        """Return target labels that include file_path."""
-        key = normalize_fs_path(file_path)
-        with self._lock:
-            return list(self._file_to_targets.get(key, []))
+    def direct_owners(
+        self, file_path: str
+    ) -> tuple[list[BazelTarget], str | None]:
+        """Return direct rules and any partial query warning."""
+        label = self.bazel_client.package_file_label(file_path)
+        if label is None:
+            return [], None
+        return self._owners.get(
+            label, lambda: self.bazel_client.direct_owners(label)
+        )
 
     def files_for_target(self, target_label: str) -> BazelTargetClosure:
-        """Return every file in *target_label*'s full transitive parse
-        closure (srcs + specs + deps, including cross-repository labels).
-
-        Resolved lazily via :meth:`_resolve_target_closure` — only the one
-        target actually being discovered pays for a `bazel query deps()`
-        call, not every target in the workspace — and memoized per label
-        until :meth:`invalidate`.
-        """
-        with self._closure_lock:
-            cached = self._closures.get(target_label)
-            if isinstance(cached, BazelTargetClosure):
-                return BazelTargetClosure(list(cached.files), cached.warning)
-            if cached is not None and not cached.can_retry():
-                cached.reraise()
-            try:
-                closure = self._resolve_target_closure(target_label)
-            except BazelUnavailable as error:
-                self._closures[target_label] = _QueryFailure.capture(
-                    error, cached
-                )
-                raise
-            self._closures[target_label] = closure
-            return BazelTargetClosure(list(closure.files), closure.warning)
+        """Return the owner's transitive parse inputs and query warning."""
+        closure = self._closures.get(
+            target_label, lambda: self._resolve_target_closure(target_label)
+        )
+        return BazelTargetClosure(
+            list(closure.files), closure.warning, closure.packages
+        )
 
     def _resolve_target_closure(self, label: str) -> BazelTargetClosure:
         """Resolve parse inputs using Bazel's full dependency graph."""
@@ -765,31 +651,56 @@ class BazelTargetManager:
             self.bazel_client.run_deps_query_xml(label), label
         )
 
-    def invalidate(self):
-        """Clear all cached target information."""
-        self.bazel_client.clear_cache()
-        with self._lock:
-            self._targets = {}
-            self._file_to_targets = {}
-        with self._closure_lock:
-            self._closures.clear()
-        LOGGER.info("TRLC target cache invalidated")
+    def invalidate(self, build_path: str | None = None) -> None:
+        """Invalidate one package and its dependents, or the entire root."""
+        if build_path is None:
+            self._owners.invalidate(lambda *_: True)
+            self._closures.invalidate(lambda *_: True)
+            return
+        directory = os.path.dirname(normalize_fs_path(build_path))
+        root = normalize_fs_path(self.workspace_root)
+        if directory != root and not directory.startswith(
+            root.rstrip(os.sep) + os.sep
+        ):
+            return
+        relative = os.path.relpath(directory, root).replace(os.sep, "/")
+        package = "//" if relative == "." else f"//{relative}"
+
+        def source_under_package(label: str, _result: object) -> bool:
+            owner_pkg, name = label[2:].split(":", 1)
+            source = "/".join(filter(None, (owner_pkg, name)))
+            return label.split(":", 1)[0] == package or source.startswith(
+                package[2:] + "/"
+            )
+
+        self._owners.invalidate(source_under_package)
+        self._closures.invalidate(
+            lambda label, result: (
+                label.split(":", 1)[0] == package
+                or result is None
+                or result.warning is not None
+                or package in result.packages
+                or any(
+                    normalize_fs_path(path).startswith(
+                        directory.rstrip(os.sep) + os.sep
+                    )
+                    for path in result.files
+                )
+            )
+        )
 
 
 def build_target_manager(
     bazel_ws: str, config: "ServerConfig"
 ) -> BazelTargetManager:
-    """Build a manager and its initial file-to-target map."""
+    """Build a manager without querying until a file is opened."""
     client = BazelClient(
         workspace_root=bazel_ws,
         bazel_executable=config.bazel_executable,
-        rule_classes=config.bazel_rule_classes,
         use_shared_server=config.bazel_use_shared_server,
         query_timeout_seconds=config.bazel_query_timeout_seconds,
     )
-    manager = BazelTargetManager(client, bazel_ws)
-    manager.build_targets()
-    return manager
+    return BazelTargetManager(client, bazel_ws)
 
 
 def resolve_bazel_manager(
@@ -811,7 +722,8 @@ def resolve_bazel_manager(
     cache_key = (
         bazel_ws or folder_path,
         config.bazel_executable,
-        tuple(config.bazel_rule_classes),
+        config.bazel_rule_classes,
+        config.bazel_ignored_owner_classes,
         config.bazel_use_shared_server,
         config.bazel_query_timeout_seconds,
     )
@@ -984,6 +896,8 @@ class BazelManagerCache:
             still_building = {}
             for cache_key, entry in self._entries.items():
                 if entry.ready.is_set():
+                    if isinstance(entry.manager, BazelTargetManager):
+                        entry.manager.invalidate()
                     continue
                 entry.stale = True
                 still_building[cache_key] = entry
@@ -991,3 +905,12 @@ class BazelManagerCache:
             if reset_scope_warnings:
                 self._scope_warnings.clear()
                 self._reported_errors.clear()
+
+    def invalidate_build(self, path: str) -> None:
+        """Invalidate package data in each configuration of its root."""
+        with self._lock:
+            for entry in self._entries.values():
+                if entry.ready.is_set() and isinstance(
+                    entry.manager, BazelTargetManager
+                ):
+                    entry.manager.invalidate(path)

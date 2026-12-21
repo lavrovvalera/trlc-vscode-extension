@@ -256,12 +256,19 @@ class TestServerConfigFromDictFields:
         assert cfg.bazel_executable == "/usr/bin/bazel"
 
     def test_bazel_rule_classes_default(self):
-        # Given/When: from_dict is called with no bazel config
-        cfg = ServerConfig.from_dict({})
-        # Then: the default rule classes are present
-        assert "_trlc_specification" in cfg.bazel_rule_classes
-        assert "feature_requirements" in cfg.bazel_rule_classes
-        assert "_score_requirements_rule" in cfg.bazel_rule_classes
+        assert ServerConfig.from_dict({}).bazel_rule_classes is None
+        assert (
+            ServerConfig.from_dict(
+                {"bazel": {"ruleClasses": None}}
+            ).bazel_rule_classes
+            is None
+        )
+        assert (
+            ServerConfig.from_dict(
+                {"bazel": {"ruleClasses": []}}
+            ).bazel_rule_classes
+            == ()
+        )
 
     def test_bazel_rule_classes_custom(self):
         # Given/When: from_dict is called with custom rule classes

@@ -125,6 +125,7 @@ def bazel_workspace(tmp_path_factory) -> Path:
     (ws / "MODULE.bazel").write_text("", encoding="utf-8")
     pkg = ws / "pkg"
     pkg.mkdir()
+    (pkg / "BUILD.bazel").touch()
     (pkg / "types.rsl").write_text(BAZEL_TYPES_RSL, encoding="utf-8")
     (pkg / "example.trlc").write_text(BAZEL_VALID_TRLC, encoding="utf-8")
     return ws
@@ -139,6 +140,7 @@ def failing_bazel_workspace(tmp_path_factory) -> Path:
     (ws / "MODULE.bazel").write_text("", encoding="utf-8")
     pkg = ws / "pkg"
     pkg.mkdir()
+    (pkg / "BUILD.bazel").touch()
     (pkg / "types.rsl").write_text(BAZEL_TYPES_RSL, encoding="utf-8")
     (pkg / "example.trlc").write_text(BAZEL_VALID_TRLC, encoding="utf-8")
     (ws / FAIL_MARKER_NAME).write_text("", encoding="utf-8")
@@ -319,7 +321,7 @@ class TestBazelModeSuccess:
             assert "not part of any Bazel TRLC target" in msg.message
             assert uri not in client.diagnostics
 
-            config["bazel"]["ruleClasses"].append("feature_requirements")
+            config["bazel"].pop("ruleClasses")
             client.set_configuration(
                 config,
                 section="trlcServer",

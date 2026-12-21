@@ -39,9 +39,11 @@ import logging
 import os
 from typing import Optional
 
+from lsprotocol.types import MessageType
 from pygls.lsp.server import LanguageServer
 
-from .bazel import BazelManagerCache, resolve_bazel_manager
+from .bazel import BazelManagerCache, BazelUnavailable, resolve_bazel_manager
+from .bazel_owners import OwnerDiscovery, discover_owners
 from .context_store import ContextStore
 from .file_handler import File_Handler
 from .handlers import (
@@ -62,7 +64,11 @@ from .logging_config import attach_output_channel_handler, level_from_name
 from .parse_context import ParseContext
 from .parse_engine import ParseEngine
 from .reference_resolver import ReferenceResolver
-from .scope_strategies import get_scope_strategy, report_bazel_query_progress
+from .scope_strategies import (
+    BazelScopeStrategy,
+    get_scope_strategy,
+    report_bazel_query_progress,
+)
 from .server_config import ServerConfig
 from .server_protocol import HandlerModule
 from .token_utils import folder_for_uri, path_from_uri
@@ -92,6 +98,7 @@ class TrlcLanguageServer(LanguageServer):
         self.fh = File_Handler()
         self.refs = ReferenceResolver()
         self.bazel_cache = BazelManagerCache()
+        self.bazel_discovery: dict[str, OwnerDiscovery] = {}
         self.engine = ParseEngine(self)
 
     def _register_handlers(self) -> None:
@@ -179,16 +186,7 @@ class TrlcLanguageServer(LanguageServer):
         )
 
     def _resolve_bazel_target(self, uri: str) -> Optional[str]:
-        """Resolve a document URI to its owning Bazel target label.
-
-        Looks the file up in the (cached) BazelTargetManager's file→target
-        map. Returns the most specific target label, or ``None`` when
-        resolution succeeded but the file simply isn't part of any TRLC
-        target. Lets :class:`~server.bazel.BazelUnavailable`
-        propagate when Bazel itself can't be used — the sole caller,
-        :meth:`~server.scope_strategies.BazelScopeStrategy.scope_id`,
-        turns that into "no scope" rather than a directory-scoped fallback.
-        """
+        """Resolve the best package-local owner for an open file."""
         file_path = path_from_uri(uri)
         config = self.get_config_for_uri(uri)
         folder_uri = folder_for_uri(uri, self.workspace.folders)
@@ -198,13 +196,28 @@ class TrlcLanguageServer(LanguageServer):
             manager = resolve_bazel_manager(
                 self, folder_path, config, workspace_folder
             )
-            labels = manager.targets_for_file(file_path)
-        if not labels:
-            return None
-        # Deterministic tie-break: shortest label (shortest package path),
-        # then lexical, so a file shared by multiple targets always maps to
-        # the same scope.
-        return min(labels, key=lambda label: (len(label), label))
+            discovery = discover_owners(manager, file_path, config)
+        self.bazel_discovery[uri] = discovery
+        candidates = discovery.eligible
+        reason = discovery.detail
+        if not candidates:
+            reason = reason or (
+                "File is not part of any Bazel TRLC target with a source schema"
+                if not discovery.owners
+                else "File is not part of any Bazel TRLC target after owner filtering"
+            )
+            reason += "; this scope will not be parsed."
+        BazelScopeStrategy.report_warning(
+            self,
+            uri,
+            reason,
+            MessageType.Error
+            if discovery.outcome == "failed"
+            else MessageType.Warning,
+        )
+        if not candidates:
+            raise BazelUnavailable(reason)
+        return candidates[0].target.label
 
     def get_context_for_uri(self, uri: str) -> Optional[ParseContext]:
         """Get the parse context for a document URI.

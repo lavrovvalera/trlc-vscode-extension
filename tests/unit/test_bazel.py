@@ -40,8 +40,6 @@ from server.bazel import (
     BazelClient,
     BazelManagerCache,
     BazelQueryError,
-    BazelQueryResult,
-    BazelTargetManager,
     _parse_xml_targets,
     build_target_manager,
 )
@@ -296,51 +294,9 @@ class TestBuildContextManager:
         # Given: a config with a custom query timeout
         config = ServerConfig(bazel_query_timeout_seconds=42)
         # When: a context manager is built for it
-        with patch.object(BazelTargetManager, "build_targets"):
-            manager = build_target_manager(str(tmp_path), config)
+        manager = build_target_manager(str(tmp_path), config)
         # Then: the underlying BazelClient uses that timeout
         assert manager.bazel_client.query_timeout_seconds == 42
-
-
-class TestFindTrlcTargetsCache:
-    """`BazelClient.find_trlc_targets` / `clear_cache` — caching behaviour."""
-
-    def test_caches_targets_after_first_query(self, tmp_path):
-        """A second call is served from cache, not a repeat `bazel query`."""
-        # Given: a client with no cached targets yet
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(_SAMPLE_XML),
-        ) as mock_query:
-            # When: find_trlc_targets is called twice
-            first = client.find_trlc_targets()
-            second = client.find_trlc_targets()
-
-        # Then: both calls return the same targets, and only one real query ran
-        assert len(first) == 1
-        assert first == second
-        mock_query.assert_called_once()
-
-    def test_clear_cache_forces_requery(self, tmp_path):
-        """`clear_cache` makes the next call issue a fresh `bazel query`."""
-        # Given: a client whose targets have already been queried once
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(_SAMPLE_XML),
-        ) as mock_query:
-            client.find_trlc_targets()
-            # When: the cache is cleared and targets are queried again
-            client.clear_cache()
-            client.find_trlc_targets()
-
-        # Then: a second real query ran
-        assert mock_query.call_count == 2
 
 
 class TestBazelManagerCache:

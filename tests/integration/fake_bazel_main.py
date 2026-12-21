@@ -42,10 +42,7 @@ surface free of anything a shell could reinterpret.
 import sys
 from pathlib import Path
 
-# Canned `bazel query 'kind(...)' --output=xml` result (used by
-# find_trlc_targets() for the workspace-wide target listing / file->target
-# reverse mapping): one requirement target whose source is example.trlc,
-# depending on a specification target whose source is types.rsl.
+# Same-package reverse dependencies of example.trlc.
 _QUERY_XML = """<?xml version="1.0"?>
 <query_result>
   <rule class="feature_requirements" name="//pkg:feature_requirements">
@@ -54,11 +51,6 @@ _QUERY_XML = """<?xml version="1.0"?>
     </list>
     <list name="deps">
       <label value="//pkg:base_spec"/>
-    </list>
-  </rule>
-  <rule class="_trlc_specification" name="//pkg:base_spec">
-    <list name="srcs">
-      <label value="//pkg:types.rsl"/>
     </list>
   </rule>
 </query_result>
@@ -93,8 +85,8 @@ def main() -> int:
         )
         return 1
 
-    query = next((a for a in sys.argv if "kind(" in a or "deps(" in a), "")
-    if "deps(" in query:
+    query = sys.argv[sys.argv.index("query") + 1]
+    if query == 'deps("//pkg:feature_requirements")':
         pkg = cwd / "pkg"
         sys.stdout.write(
             _DEPS_XML.format(
@@ -102,8 +94,11 @@ def main() -> int:
                 types_rsl=str(pkg / "types.rsl"),
             )
         )
-    else:
+    elif query == 'same_pkg_direct_rdeps("//pkg:example.trlc")':
         sys.stdout.write(_QUERY_XML)
+    else:
+        sys.stderr.write(f"Unexpected query: {query}\n")
+        return 1
     return 0
 
 

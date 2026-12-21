@@ -95,15 +95,7 @@ def _warn_invalid_patterns(ls, config: ServerConfig) -> None:
 
 
 def _warn_invalid_rule_classes(ls, config: ServerConfig) -> None:
-    """Show one warning naming any ``bazel.ruleClasses`` entries that
-    aren't valid Starlark identifiers.
-
-    Mirrors :func:`_warn_invalid_patterns`: :meth:`ServerConfig.from_dict`
-    already drops these (they'd otherwise be interpolated unescaped into
-    a `kind()` query — see ``_VALID_RULE_CLASS_RE``), but silently doing so
-    would leave the user with no way to notice a typo'd rule class is
-    simply never matching anything.
-    """
+    """Warn about invalid identifiers in the deprecated strict filter."""
     if not config.invalid_rule_classes:
         return
     noun = (
@@ -259,16 +251,24 @@ def on_watched_files_change(ls, params: DidChangeWatchedFilesParams):
     extension.ts's `synchronize.fileEvents`) reports these regardless of
     whether the file is open.
 
-    A BUILD/BUILD.bazel/*.bzl/WORKSPACE/MODULE.bazel change can alter the
-    Bazel target graph itself, so it gets a full ``"reparse"`` (clears
-    ``bazel_cache``, forcing the next parse to re-run `bazel query`).
-    A plain .rsl/.trlc content change never changes the graph — it only
-    needs to wake the parse worker (``"reparse_files"``); discover()'s
-    fresh re-walk and _validate_scope's own input-signature comparison
-    already pick up the new on-disk state on their own.
+    BUILD changes invalidate the affected package; module and Starlark
+    changes can affect any package. Content-only edits keep query caches.
     """
-    if any(_is_bazel_graph_file(change.uri) for change in params.changes):
+    graph = [
+        change.uri
+        for change in params.changes
+        if _is_bazel_graph_file(change.uri)
+    ]
+    builds = [
+        uri
+        for uri in graph
+        if os.path.basename(path_from_uri(uri)) in ("BUILD", "BUILD.bazel")
+    ]
+    if len(graph) != len(builds):
         ls.queue_event("reparse")
+    elif builds:
+        for uri in builds:
+            ls.queue_event("bazel_build", uri)
     else:
         ls.queue_event("reparse_files")
 

@@ -47,7 +47,7 @@ from .parse_context import ParseContext, ParseResult
 from .scope_strategies import get_scope_strategy
 from .server_config import ParseMode
 from .source_manager import Vscode_Source_Manager
-from .token_utils import uri_from_file
+from .token_utils import path_from_uri, uri_from_file
 
 if TYPE_CHECKING:
     from .server_protocol import ServerProtocol
@@ -214,9 +214,10 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
 
             opened, refresh, removed = self._apply_events(reversed(events))
             if refresh is not None:
-                self._ls.bazel_cache.clear(
-                    reset_scope_warnings=refresh == "parse_all"
-                )
+                if refresh in ("reparse", "parse_all"):
+                    self._ls.bazel_cache.clear(
+                        reset_scope_warnings=refresh == "parse_all"
+                    )
                 files = self._ls.fh.snapshot()
                 self._dirty_uris.update(files)
                 self._bind_open_files(files, files, removed)
@@ -243,6 +244,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             elif action in ("reparse", "parse_all"):
                 if refresh != "parse_all":
                     refresh = action
+            elif action == "bazel_build":
+                self._ls.bazel_cache.invalidate_build(path_from_uri(uri))
+                refresh = refresh or action
             elif action == "delete":
                 self._ls.fh.delete_files(uri)
                 self._remove_open_file(uri, removed)

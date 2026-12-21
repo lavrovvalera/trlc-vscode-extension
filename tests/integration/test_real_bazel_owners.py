@@ -26,14 +26,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from server.bazel import BazelClient, _parse_xml_closure
-from server.bazel_owners import qualify_owners
+from server.bazel import BazelClient, BazelTargetManager
+from server.bazel_owners import discover_owners
+from server.server_config import ServerConfig
 
 
-def test_real_bazel_discovers_private_macro_owner(tmp_path, monkeypatch):
-    """Discover owners and external source inputs without building outputs."""
-    executable = shutil.which("bazel")
-    assert executable, "The real-bazel target requires bazel on PATH"
+def _make_workspace(tmp_path):
     workspace = tmp_path / "workspace"
     fixture = {
         "MODULE.bazel": (
@@ -73,7 +71,14 @@ def requirements(name, srcs):
         path = workspace / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+    return workspace
 
+
+def test_real_bazel_discovers_private_macro_owner(tmp_path, monkeypatch):
+    """Discover owners and external source inputs without building outputs."""
+    executable = shutil.which("bazel")
+    assert executable, "The real-bazel target requires bazel on PATH"
+    workspace = _make_workspace(tmp_path)
     opened = workspace / "nested/item.trlc"
     assert (
         Path(BazelClient.find_bazel_workspace(str(opened), str(workspace)))
@@ -93,18 +98,19 @@ def requirements(name, srcs):
 
     monkeypatch.setattr(client, "_run_bazel_query_xml", capture)
     try:
-        label = client.package_file_label(str(opened))
-        assert label == "//:nested/item.trlc"
-        targets, warning = client.direct_owners(label)
-        assert warning is None
-        owners = qualify_owners(
-            targets,
-            lambda owner: _parse_xml_closure(
-                client.run_deps_query_xml(owner), owner
+        manager = BazelTargetManager(client, str(workspace))
+        discovery = discover_owners(manager, str(opened), ServerConfig())
+        assert discovery.outcome == "success"
+        owners = discovery.owners
+        ignored = discover_owners(
+            manager,
+            str(opened),
+            ServerConfig(
+                bazel_ignored_owner_classes=("_private_requirements",)
             ),
-            None,
-            (),
         )
+        assert ignored.outcome == "excludedOwners"
+        assert not ignored.eligible
         assert [owner.target.label for owner in owners] == [
             "//:small",
             "//:large",

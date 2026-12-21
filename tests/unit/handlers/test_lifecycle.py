@@ -57,7 +57,13 @@ from lsprotocol.types import (
     TextDocumentItem,
 )
 
-from server.bazel import BazelManagerCache
+from server.bazel import (
+    BazelClient,
+    BazelManagerCache,
+    BazelTarget,
+    BazelTargetClosure,
+    BazelTargetManager,
+)
 from server.context_store import ContextStore
 from server.file_handler import File_Handler
 from server.handlers import lifecycle as lifecycle_mod
@@ -98,6 +104,7 @@ class LifecycleTestServer(HandlerRegistryMixin):
     store: ContextStore = field(default_factory=ContextStore)
     fh: File_Handler = field(default_factory=File_Handler)
     bazel_cache: BazelManagerCache = field(default_factory=BazelManagerCache)
+    bazel_discovery: dict = field(default_factory=dict)
     work_done_progress: Any = field(default_factory=MagicMock)
     CONFIGURATION_SECTION: str = "trlcServer"  # pylint: disable=invalid-name  # ALL_CAPS class constant
     _events: list = field(default_factory=list)
@@ -521,12 +528,20 @@ def test_rule_class_change_rebinds_previously_unowned_file(
 ):
     folder_uri, uri = bazel_document
 
-    def build(_root, config):
-        labels = (
-            ["//:owner"] if "custom_trlc" in config.bazel_rule_classes else []
+    def build(root, _config):
+        return SimpleNamespace(
+            workspace_root=root,
+            direct_owners=lambda _: (
+                [BazelTarget("//:owner", "", "owner", "custom_trlc")],
+                None,
+            ),
+            files_for_target=lambda _: BazelTargetClosure(["types.rsl"]),
         )
-        return SimpleNamespace(targets_for_file=lambda _: labels)
 
+    server.apply_config(
+        ServerConfig(parse_mode=ParseMode.BAZEL, bazel_rule_classes=()),
+        folder_uri,
+    )
     with patch(
         "server.bazel.build_target_manager", side_effect=build
     ) as manager:
@@ -549,19 +564,34 @@ def test_rule_class_change_rebinds_previously_unowned_file(
     "graph_file", ["BUILD", "MODULE.bazel", "reqs.bzl", None]
 )
 def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
-    server, handlers, bazel_document, graph_file
+    server, handlers, bazel_document, graph_file, tmp_path
 ):
     folder_uri, uri = bazel_document
-    managers = [
-        SimpleNamespace(targets_for_file=lambda _, labels=labels: labels)
-        for labels in ([], ["//:owner"], ["//:renamed"])
-    ]
-    with patch(
-        "server.bazel.build_target_manager", side_effect=managers
-    ) as build:
+    (tmp_path / "BUILD").touch()
+    client = BazelClient(str(tmp_path))
+    label = None
+
+    def direct_owners(_):
+        return ([BazelTarget(label, "", "", "custom")] if label else [], None)
+
+    with (
+        patch(
+            "server.bazel.BazelClient.direct_owners", side_effect=direct_owners
+        ) as query,
+        patch.object(
+            BazelTargetManager,
+            "_resolve_target_closure",
+            return_value=BazelTargetClosure(["types.rsl"]),
+        ),
+        patch(
+            "server.bazel.BazelClient.package_file_label",
+            wraps=client.package_file_label,
+        ),
+    ):
         _run(handlers["did_open"](server, _open_params(uri)))
         previous = server.store.scope_id_for_uri(uri)
         for target in ("//:owner", "//:renamed"):
+            label = target
             if graph_file is None:
                 server.get_handler("extension.parseAll")(server)
             else:
@@ -573,7 +603,7 @@ def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
             )
             assert server.store.get_context(previous) is None
             previous = server.store.scope_id_for_uri(uri)
-    assert build.call_count == 3
+    assert query.call_count == 3
 
 
 class TestDidClose:
@@ -702,16 +732,18 @@ class TestWatchedFilesChange:
         assert ("reparse_files", None, None) in server._events
         assert ("reparse", None, None) not in server._events
 
-    def test_build_file_change_queues_a_full_reparse(self, server, handlers):
-        """A BUILD file change can alter the Bazel target graph itself, so
-        it gets the full ``reparse`` (which clears bazel_cache, forcing the
-        next parse to re-run `bazel query`)."""
+    def test_build_file_change_queues_package_invalidation(
+        self, server, handlers
+    ):
         # When: the client reports a BUILD file change
         handlers["watched_files"](
             server, _watched_change(f"{FOLDER_URI}/pkg/BUILD.bazel")
         )
-        # Then: a full reparse is queued
-        assert ("reparse", None, None) in server._events
+        assert (
+            "bazel_build",
+            f"{FOLDER_URI}/pkg/BUILD.bazel",
+            None,
+        ) in server._events
 
     def test_bzl_file_change_queues_a_full_reparse(self, server, handlers):
         """A .bzl macro file change can also alter the target graph."""
@@ -722,12 +754,10 @@ class TestWatchedFilesChange:
         # Then: a full reparse is queued
         assert ("reparse", None, None) in server._events
 
-    def test_mixed_batch_with_one_build_file_queues_a_full_reparse(
+    def test_mixed_batch_with_one_build_file_queues_package_invalidation(
         self, server, handlers
     ):
-        """A single batched notification with both a content change and a
-        BUILD change still gets the full reparse — any graph-relevant file
-        in the batch is enough."""
+        """A BUILD refresh also handles other changed parse inputs."""
         params = DidChangeWatchedFilesParams(
             changes=[
                 FileEvent(
@@ -740,8 +770,11 @@ class TestWatchedFilesChange:
         )
         # When: the batch is reported
         handlers["watched_files"](server, params)
-        # Then: a full reparse is queued
-        assert ("reparse", None, None) in server._events
+        assert (
+            "bazel_build",
+            f"{FOLDER_URI}/pkg/BUILD",
+            None,
+        ) in server._events
         assert ("reparse_files", None, None) not in server._events
 
 

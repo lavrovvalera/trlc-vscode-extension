@@ -28,7 +28,9 @@ The ``bazel`` binary itself is never invoked — the boundary is stubbed.
 
 # pylint: disable=missing-class-docstring,missing-function-docstring,protected-access
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -39,7 +41,6 @@ from server.bazel import (
     BazelManagerCache,
     BazelQueryError,
     BazelQueryResult,
-    BazelTarget,
     BazelTargetManager,
     BazelTargetNotFoundError,
     BazelTimeoutError,
@@ -203,16 +204,12 @@ def test_timeouts_retry_at_exponential_intervals_and_recover(
     (tmp_path / "MODULE.bazel").touch()
     client = BazelClient(str(tmp_path))
     manager = BazelTargetManager(client, str(tmp_path))
-    cache = BazelManagerCache()
     if query_kind == "discovery":
         xml = "<query/>"
-
-        def build():
-            manager.build_targets()
-            return manager
+        (tmp_path / "BUILD.bazel").touch()
 
         def load():
-            return cache.get_or_build(str(tmp_path), build)
+            return manager.direct_owners(str(tmp_path / "file.trlc"))
     else:
         xml = '<query><rule name="//pkg:a"/></query>'
 
@@ -246,305 +243,97 @@ def test_timeouts_retry_at_exponential_intervals_and_recover(
             with pytest.raises(BazelTimeoutError):
                 load()
             assert query.call_count == expected_calls
-            if query_kind == "discovery":
-                warning = cache.consume_error_for_warning(str(tmp_path))
-                assert (warning is not None) == (now == 0)
-
         now = 15
         first = load()
         assert load() == first
         assert query.call_count == 5
 
 
-class TestCollectFilesForTarget:
-    """`BazelTargetManager._collect_files_for_target` — recursive DFS,
-    including the visited-set guard against circular Bazel deps."""
-
-    def _manager(self, tmp_path):
-        client = BazelClient(workspace_root=str(tmp_path))
-        return BazelTargetManager(client, str(tmp_path))
-
-    def test_collects_srcs_transitively_through_deps(self, tmp_path):
-        """A -> deps -> B: A's file collection includes both A's and B's
-        srcs."""
-        # Given: target A depending on target B
-        manager = self._manager(tmp_path)
-        all_targets = {
-            "//a:a": BazelTarget(
-                label="//a:a",
-                package="a",
-                name="a",
-                rule_class="_trlc_requirement",
-                srcs=["//a:a.trlc"],
-                deps=["//b:b"],
+def test_build_invalidation_keeps_unrelated_caches(tmp_path):
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    for package in ("own", "dependency", "unrelated"):
+        path = tmp_path / package
+        path.mkdir()
+        (path / "BUILD.bazel").touch()
+    paths = [
+        str(tmp_path / pkg / "a.trlc")
+        for pkg in ("own", "dependency", "unrelated")
+    ]
+    with (
+        patch.object(
+            client, "direct_owners", return_value=([], None)
+        ) as owners,
+        patch.object(
+            client,
+            "run_deps_query_xml",
+            side_effect=lambda label: BazelQueryResult(
+                f'<query><rule name="{label}"/>'
+                + (
+                    '<rule name="//dependency:schema"/>'
+                    if label == "//own:a"
+                    else ""
+                )
+                + "</query>"
             ),
-            "//b:b": BazelTarget(
-                label="//b:b",
-                package="b",
-                name="b",
-                rule_class="_trlc_specification",
-                srcs=["//b:b.rsl"],
-            ),
-        }
-
-        # When: collecting files for target A
-        files = manager._collect_files_for_target(
-            "//a:a", all_targets, visited=set()
-        )
-
-        # Then: both A's own src and B's (transitive dep) src are included
-        assert str((tmp_path / "a" / "a.trlc").resolve()) in files
-        assert str((tmp_path / "b" / "b.rsl").resolve()) in files
-
-    def test_circular_dependency_terminates_and_collects_each_target_once(
-        self, tmp_path
+        ) as deps,
     ):
-        """A depends on B, B depends back on A: recursion must terminate
-        (visited-set guard) rather than looping forever, and each target's
-        srcs are still collected exactly once."""
-        # Given: target A and B depending on each other (circular)
-        manager = self._manager(tmp_path)
-        all_targets = {
-            "//a:a": BazelTarget(
-                label="//a:a",
-                package="a",
-                name="a",
-                rule_class="_trlc_requirement",
-                srcs=["//a:a.trlc"],
-                deps=["//b:b"],
-            ),
-            "//b:b": BazelTarget(
-                label="//b:b",
-                package="b",
-                name="b",
-                rule_class="_trlc_requirement",
-                srcs=["//b:b.trlc"],
-                deps=["//a:a"],
-            ),
-        }
+        for path in paths:
+            manager.direct_owners(path)
+        for label in ("//own:a", "//unrelated:a"):
+            manager.files_for_target(label)
+        manager.invalidate(str(tmp_path / "dependency/BUILD.bazel"))
+        for path in paths:
+            manager.direct_owners(path)
+        for label in ("//own:a", "//unrelated:a"):
+            manager.files_for_target(label)
+        assert [call.args[0] for call in owners.call_args_list] == [
+            "//own:a.trlc",
+            "//dependency:a.trlc",
+            "//unrelated:a.trlc",
+            "//dependency:a.trlc",
+        ]
+        assert [call.args[0] for call in deps.call_args_list] == [
+            "//own:a",
+            "//unrelated:a",
+            "//own:a",
+        ]
 
-        # When: collecting files for target A
-        # Must return (not hang) and include both files exactly once.
-        files = manager._collect_files_for_target(
-            "//a:a", all_targets, visited=set()
+
+def test_invalidated_inflight_closure_is_never_returned(tmp_path):
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    entered = Event()
+    release = Event()
+    label = "//owner:requirements"
+    count = 0
+
+    def query(_label):
+        nonlocal count
+        count += 1
+        name = "new.rsl"
+        if count == 1:
+            name = "old.rsl"
+            entered.set()
+            assert release.wait(5)
+        return BazelQueryResult(
+            f'<query><rule name="{label}"/>'
+            f'<source-file name="//dependency:{name}" location="{tmp_path / name}:1:1"/>'
+            "</query>"
         )
 
-        # Then: recursion terminated and each target's src appears once
-        a_path = str((tmp_path / "a" / "a.trlc").resolve())
-        b_path = str((tmp_path / "b" / "b.trlc").resolve())
-        assert files.count(a_path) == 1
-        assert files.count(b_path) == 1
-
-    def test_unknown_target_label_returns_empty_list(self, tmp_path):
-        """A label absent from the alias map falls back to a `deps()`
-        query (see the cross-repo case below); when that query itself
-        fails (e.g. the label genuinely doesn't exist), the DFS still
-        collects no files rather than propagating the failure."""
-        # Given: a label absent from the alias map, and a deps() query
-        # that fails as it would for a target that doesn't exist
-        manager = self._manager(tmp_path)
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            side_effect=BazelQueryError(
-                "Bazel command failed", returncode=1, stderr="no such target"
-            ),
-        ):
-            # When/Then: collection returns no files, not an exception
-            assert not manager._collect_files_for_target(
-                "//missing:x", {}, set()
-            )
-
-    def test_label_not_visible_to_kind_query_falls_back_to_deps_query(
-        self, tmp_path
+    with (
+        patch.object(client, "run_deps_query_xml", side_effect=query),
+        ThreadPoolExecutor() as pool,
     ):
-        """A dep/spec label absent from `all_targets` because it points
-        into an external repo (invisible to the workspace-scoped
-        `kind(pattern, //...)` query — see BazelClient.run_deps_query_xml)
-        must still resolve its files, via the same `deps()`-based closure
-        `files_for_target` uses — not silently collect nothing, which was
-        the bug: a target's own cross-repo dep used to vanish from the
-        reverse file→target map entirely."""
-        # Given: a label with no entry in all_targets, and a deps() query
-        # that resolves it to a real (external-repo) file
-        manager = self._manager(tmp_path)
-        deps_xml = """<?xml version="1.0"?>
-<query_result>
-  <source-file name="@score_tooling//cfg:model.rsl"
-                location="/cache/external/score_tooling+/cfg/model.rsl:1:1"/>
-</query_result>
-"""
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            return_value=BazelQueryResult(deps_xml),
-        ) as mock_query:
-            # When: collecting files for that label
-            files = manager._collect_files_for_target(
-                "@score_tooling//cfg:base_spec", {}, set()
-            )
-
-        # Then: the external file is resolved via deps(), not dropped
-        mock_query.assert_called_once_with(
-            'deps("@score_tooling//cfg:base_spec")'
-        )
-        assert files == ["/cache/external/score_tooling+/cfg/model.rsl"]
-
-
-class TestBuildContextsAndInvalidate:
-    """`BazelTargetManager.build_targets` / `invalidate` — end-to-end over
-    a real (small) file tree, and the file->context index it produces."""
-
-    def test_build_targets_indexes_files_to_owning_targets(self, tmp_path):
-        """Each target's srcs are indexed by file path after build_targets."""
-        # Given: a real Bazel workspace with two targets and their files on disk
-        (tmp_path / "WORKSPACE").write_text("")
-        (tmp_path / "a").mkdir()
-        (tmp_path / "a" / "a.trlc").write_text("package A\n")
-        (tmp_path / "b").mkdir()
-        (tmp_path / "b" / "b.rsl").write_text("package B\n")
-
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        manager = BazelTargetManager(client, str(tmp_path))
-
-        xml = """<?xml version="1.0"?>
-<query_result>
-  <rule class="_trlc_requirement" name="//a:feature_requirements">
-    <list name="srcs"><label value="//a:a.trlc"/></list>
-    <list name="deps"><label value="//b:base_requirements"/></list>
-  </rule>
-  <rule class="_trlc_requirement" name="//b:base_requirements">
-    <list name="srcs"><label value="//b:b.rsl"/></list>
-  </rule>
-</query_result>
-"""
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(xml),
-        ):
-            # When: building contexts from the query
-            targets = manager.build_targets()
-
-        # Then: both targets are indexed, files map to their owning target(s)
-        assert len(targets) == 2
-
-        a_trlc = str((tmp_path / "a" / "a.trlc").resolve())
-        b_rsl = str((tmp_path / "b" / "b.rsl").resolve())
-
-        # a.trlc belongs only to //a:feature_requirements
-        assert manager.targets_for_file(a_trlc) == ["//a:feature_requirements"]
-        # b.rsl is a dep of //a, so it's reachable from both contexts
-        assert set(manager.targets_for_file(b_rsl)) == {
-            "//a:feature_requirements",
-            "//b:base_requirements",
-        }
-
-    def test_build_targets_skips_files_that_do_not_exist_on_disk(
-        self, tmp_path
-    ):
-        """A target whose declared src has no file on disk (stale query,
-        generated file not yet built) is silently excluded, not a crash."""
-        # Given: a target whose declared src file doesn't exist on disk
-        (tmp_path / "WORKSPACE").write_text("")
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        manager = BazelTargetManager(client, str(tmp_path))
-
-        xml = """<?xml version="1.0"?>
-<query_result>
-  <rule class="_trlc_requirement" name="//a:feature_requirements">
-    <list name="srcs"><label value="//a:missing.trlc"/></list>
-  </rule>
-</query_result>
-"""
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(xml),
-        ):
-            # When: building contexts
-            # Then: the missing file is excluded, not a crash
-            manager.build_targets()
-
-    def test_build_targets_is_cached_after_first_call(self, tmp_path):
-        """A second build_targets() call (e.g. BazelScopeStrategy.discover
-        calling it on every parse cycle) must not redo the file-collection
-        walk — it should return the cached target list, same as
-        find_trlc_targets's own "cached after first call" behavior."""
-        # Given: a manager with one target, and a query mock that would
-        # reveal a re-query if called again
-        (tmp_path / "WORKSPACE").write_text("")
-        (tmp_path / "a").mkdir()
-        (tmp_path / "a" / "a.trlc").write_text("package A\n")
-
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        manager = BazelTargetManager(client, str(tmp_path))
-
-        xml = """<?xml version="1.0"?>
-<query_result>
-  <rule class="_trlc_requirement" name="//a:feature_requirements">
-    <list name="srcs"><label value="//a:a.trlc"/></list>
-  </rule>
-</query_result>
-"""
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(xml),
-        ) as mock_query:
-            first = manager.build_targets()
-            second = manager.build_targets()
-
-        # Then: the underlying query ran once, and both calls agree
-        assert mock_query.call_count == 1
-        assert len(first) == 1
-        assert [t.label for t in second] == [t.label for t in first]
-
-        # And: invalidate() busts the cache, so a subsequent call re-builds
-        manager.invalidate()
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(xml),
-        ) as mock_query_after_invalidate:
-            manager.build_targets()
-        assert mock_query_after_invalidate.call_count == 1
-
-    def test_invalidate_clears_target_and_alias_cache(self, tmp_path):
-        """Invalidating drops both the target and file-alias caches."""
-        # Given: a manager with built targets
-        (tmp_path / "WORKSPACE").write_text("")
-        (tmp_path / "a").mkdir()
-        (tmp_path / "a" / "a.trlc").write_text("package A\n")
-
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        manager = BazelTargetManager(client, str(tmp_path))
-
-        xml = """<?xml version="1.0"?>
-<query_result>
-  <rule class="_trlc_requirement" name="//a:feature_requirements">
-    <list name="srcs"><label value="//a:a.trlc"/></list>
-  </rule>
-</query_result>
-"""
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(xml),
-        ):
-            manager.build_targets()
-        assert manager.targets
-
-        # When: invalidate is called
-        manager.invalidate()
-
-        # Then: both the target and file-alias caches are cleared
-        assert not manager.targets
-        assert not manager.file_to_targets
-        assert client._discovery is None
+        first = pool.submit(manager.files_for_target, label)
+        assert entered.wait(5)
+        second = pool.submit(manager.files_for_target, label)
+        manager.invalidate(str(tmp_path / "dependency/BUILD.bazel"))
+        release.set()
+        assert first.result(timeout=5).files == [str(tmp_path / "new.rsl")]
+        assert second.result(timeout=5) == first.result()
+        assert count == 2
 
 
 class TestParseXmlSourceFiles:

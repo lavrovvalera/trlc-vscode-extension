@@ -23,7 +23,14 @@
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
-from .bazel import BazelTarget, BazelTargetClosure, BazelUnavailable
+from .bazel import (
+    BazelTarget,
+    BazelTargetClosure,
+    BazelTargetManager,
+    BazelTargetNotFoundError,
+    BazelUnavailable,
+)
+from .server_config import ServerConfig
 
 GENERIC_OWNER_CLASSES = frozenset({"filegroup", "genrule", "alias"})
 
@@ -36,6 +43,74 @@ class OwnerCandidate:
     closure: BazelTargetClosure | None = None
     exclusion: str | None = None
     query_problem: str | None = None
+    missing: bool = False
+
+
+@dataclass(frozen=True)
+class OwnerDiscovery:
+    """Last query outcome for an opened file."""
+
+    root: str
+    outcome: str
+    owners: tuple[OwnerCandidate, ...] = ()
+    detail: str | None = None
+
+    @property
+    def eligible(self) -> tuple[OwnerCandidate, ...]:
+        """Return usable candidates in default selection order."""
+        return tuple(
+            owner for owner in self.owners if owner.closure is not None
+        )
+
+
+def discover_owners(
+    manager: BazelTargetManager, path: str, config: ServerConfig
+) -> OwnerDiscovery:
+    """Find usable owners while keeping clean absence separate from failure."""
+    root = manager.workspace_root
+    try:
+        owners, warning = manager.direct_owners(path)
+    except BazelUnavailable as error:
+        return OwnerDiscovery(root, "failed", detail=str(error))
+    candidates = tuple(
+        qualify_owners(
+            owners,
+            manager.files_for_target,
+            config.bazel_rule_classes,
+            config.bazel_ignored_owner_classes,
+        )
+    )
+    eligible = any(owner.closure for owner in candidates)
+    problems = tuple(
+        dict.fromkeys(
+            filter(
+                None, (warning, *(owner.query_problem for owner in candidates))
+            )
+        )
+    )
+    if (
+        any(owner.missing for owner in candidates)
+        and not eligible
+        and not warning
+    ):
+        outcome = "missingTarget"
+    elif problems:
+        partial = (
+            warning
+            or eligible
+            or any(
+                problem.startswith("Bazel query returned partial results")
+                for problem in problems
+            )
+        )
+        outcome = "partial" if partial else "failed"
+    elif eligible:
+        outcome = "success"
+    else:
+        outcome = "excludedOwners" if candidates else "noOwner"
+    return OwnerDiscovery(
+        root, outcome, candidates, "\n".join(problems) or None
+    )
 
 
 def qualify_owners(
@@ -64,7 +139,10 @@ def qualify_owners(
         except BazelUnavailable as error:
             result.append(
                 OwnerCandidate(
-                    target, exclusion=str(error), query_problem=str(error)
+                    target,
+                    exclusion=str(error),
+                    query_problem=str(error),
+                    missing=isinstance(error, BazelTargetNotFoundError),
                 )
             )
             continue
