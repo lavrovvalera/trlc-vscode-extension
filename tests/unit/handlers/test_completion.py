@@ -39,6 +39,7 @@ sample.trlc
 
 import os
 from unittest.mock import Mock
+from urllib.parse import unquote
 
 import pytest
 import trlc.ast
@@ -331,6 +332,7 @@ type Form extends Parent {
     note optional String
     review optional Boolean
     version optional Version
+    versions optional Version [0 .. *]
     values optional Integer [0 .. *]
     mode optional Mode
     defaulted Integer = 10
@@ -385,6 +387,7 @@ class TestAssignmentCompletion:
             "note",
             "review",
             "version",
+            "versions",
             "values",
             "mode",
             "defaulted",
@@ -412,6 +415,7 @@ class TestAssignmentCompletion:
             "note",
             "review",
             "version",
+            "versions",
             "values",
             "mode",
             "defaulted",
@@ -440,11 +444,39 @@ class TestAssignmentCompletion:
         )
         assert "review" in {item.label for item in items}
 
+    def test_incomplete_value_does_not_offer_later_assigned_field(
+        self, complete_assignment
+    ):
+        items = complete_assignment(
+            "Form item {\n    |\n    values = [\n    count = 1"
+        )
+        labels = {item.label for item in items}
+        assert "inherited" in labels
+        assert not {"count", "values"} & labels
+
+    def test_stale_schema_does_not_offer_newly_frozen_field(
+        self, complete_assignment, assignment_parse, fake_ls
+    ):
+        _, _, paths = assignment_parse
+        schema_path = paths["forms.rsl"]
+        with open(schema_path, encoding="utf-8") as schema_file:
+            schema = schema_file.read()
+        schema_uri = uri_from_file(schema_path)
+        fake_ls.workspace.text_documents[unquote(schema_uri)] = TextDocument(
+            schema_uri,
+            source=schema.replace(
+                "freeze locked = 3",
+                "freeze locked = 3\n    freeze inherited = 4",
+            ),
+        )
+        assert complete_assignment("Form item {\n    |") == []
+
     @pytest.mark.parametrize(
         "body",
         [
             "Form item {\n    count =\n    |",
             "Form item {\n    values = [\n        1,\n        |\n    ]",
+            "Form item {\n    versions = [\n        |",
             "Form item {\n    mode = On\n    |",
             "Form item {\n    version = 1 re|",
             'Form item {\n    note = """first line\nmiddle |of the string\nlast"""',

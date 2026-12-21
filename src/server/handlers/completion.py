@@ -461,7 +461,8 @@ def register(server: "ServerProtocol") -> None:
                 items=field_assignment_items(
                     tokens,
                     symbols,
-                    ls.workspace.get_text_document(uri),
+                    ls.workspace,
+                    uri,
                     params.position,
                 ),
             )

@@ -37,8 +37,12 @@ from trlc.errors import Message_Handler, TRLC_Error
 from trlc.lexer import Token, TRLC_Lexer
 from trlc.parser import Parser
 
-from ..server_protocol import TextDocumentProtocol
-from ..token_utils import lookup_by_name, position_mapper
+from ..server_protocol import TextDocumentProtocol, WorkspaceProtocol
+from ..token_utils import (
+    lookup_by_name,
+    open_source_has_changed,
+    position_mapper,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -92,6 +96,18 @@ def _edit_site(
     return offset, offset
 
 
+def _field_edit(
+    tokens: list[Token], document: TextDocumentProtocol, position: Position
+) -> tuple[int, Range] | None:
+    source = document.source
+    site = _edit_site(tokens, source, document.offset_at_position(position))
+    if site is None:
+        return None
+    start, end = site
+    position_at = position_mapper(source, document.position_codec)
+    return start, Range(position_at(start), position_at(end))
+
+
 class _PreviewLexer(TRLC_Lexer):
     """Give the TRLC parser private token copies for its AST links."""
 
@@ -102,6 +118,18 @@ class _PreviewLexer(TRLC_Lexer):
     def token(self) -> Token | None:
         token = next(self._stream, None)
         return copy(token) if token is not None else None
+
+
+class _PreviewParser(Parser):
+    """Report unfinished nested values as normal syntax errors."""
+
+    def parse_value(self, typ: ast.Type) -> ast.Expression:
+        # TRLC's separator-form tuple parser assumes at least one token.
+        if self.nt is None:
+            self.mh.error(
+                self.ct.location, "expected a value before end of file"
+            )
+        return super().parse_value(typ)
 
 
 def _qualified_start(tokens: list[Token], last: int) -> int:
@@ -140,20 +168,9 @@ def _could_continue_value(value: ast.Expression, prefix: str) -> bool:
     if isinstance(typ, ast.Union_Type):
         # A standalone reference may also be the first part of a tuple alternative.
         return any(
-            _matches_separator(separator, prefix)
-            for member in typ.tuple_members()
-            if member.has_separators()
-            if (
-                separator := next(
-                    (
-                        item
-                        for item in member.iter_sequence()
-                        if isinstance(item, ast.Separator)
-                    ),
-                    None,
-                )
-            )
-            is not None
+            _matches_separator(member.separators[0], prefix)
+            for member in typ.types
+            if isinstance(member, ast.Tuple_Type) and member.has_separators()
         )
     if not isinstance(value, ast.Tuple_Aggregate) or not typ.has_separators():
         return False
@@ -236,7 +253,7 @@ def _record_type_at_slot(
     header = tokens[_qualified_start(tokens, brace - 2)].location.start_pos
     messages = Message_Handler(out=StringIO(), brief=True)
     lexer = _PreviewLexer(messages, tokens)
-    parser = Parser(
+    parser = _PreviewParser(
         messages, symbols, lexer.file_name, False, False, lexer=lexer
     )
     try:
@@ -247,29 +264,36 @@ def _record_type_at_slot(
 
 
 def _record_assignments(tokens: list[Token], brace: int) -> set[str]:
-    depth = 0
+    # Values cannot contain assignment tokens. Keep recognizing explicit
+    # field names even if an earlier value has a missing closing delimiter.
     assigned = set()
     for index in range(brace + 1, len(tokens) - 1):
         left, right = tokens[index], tokens[index + 1]
         if left.kind in ("C_BRA", "C_KET"):
             break
-        if left.kind in ("S_BRA", "BRA"):
-            depth += 1
-        elif left.kind in ("S_KET", "KET"):
-            depth -= 1
-        elif (
-            depth == 0 and left.kind == "IDENTIFIER" and right.kind == "ASSIGN"
-        ):
+        if left.kind == "IDENTIFIER" and right.kind == "ASSIGN":
             assigned.add(left.value)
     return assigned
+
+
+def _schema_has_changed(
+    workspace: WorkspaceProtocol, record_type: ast.Record_Type | None
+) -> bool:
+    while record_type is not None:
+        if open_source_has_changed(workspace, record_type.location):
+            return True
+        record_type = record_type.parent
+    return False
 
 
 def _item(
     component: ast.Composite_Component, edit_range: Range
 ) -> CompletionItem:
+    # TRLC 3.0.1 has no non-null component defaults.
+    default = getattr(component, "default_value", None)
     if component.optional:
         detail = "Optional"
-    elif component.default_value is not None:
+    elif default is not None:
         detail = "Has default"
     else:
         detail = "Required"
@@ -286,15 +310,19 @@ def _item(
 def field_assignment_items(
     tokens: list[Token],
     symbols: ast.Symbol_Table,
-    document: TextDocumentProtocol,
+    workspace: WorkspaceProtocol,
+    uri: str,
     position: Position,
 ) -> list[CompletionItem]:
     """Find a field slot in live tokens and resolve it against the scope's schema."""
-    source = document.source
-    site = _edit_site(tokens, source, document.offset_at_position(position))
-    if site is None:
+    try:
+        edit = _field_edit(tokens, workspace.get_text_document(uri), position)
+    except OSError as error:
+        LOGGER.debug("Skipping assignment completion for %s: %s", uri, error)
         return []
-    start, end = site
+    if edit is None:
+        return []
+    start, edit_range = edit
     # Keep comments for the caret check, but ignore them in grammar lookups.
     code = [token for token in tokens if token.kind != "COMMENT"]
     index = bisect_left(
@@ -306,10 +334,13 @@ def field_assignment_items(
     record_type = _record_type_at_slot(code, symbols, brace, start)
     if record_type is None:
         return []
+    if _schema_has_changed(workspace, record_type):
+        LOGGER.debug(
+            "Skipping assignment completion: waiting for schema reparse"
+        )
+        return []
 
     assigned = _record_assignments(code, brace)
-    position_at = position_mapper(source, document.position_codec)
-    edit_range = Range(position_at(start), position_at(end))
     return [
         _item(component, edit_range)
         for component in record_type.all_components()

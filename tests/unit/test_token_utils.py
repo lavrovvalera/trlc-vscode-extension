@@ -48,6 +48,7 @@ from server.token_utils import (
     path_from_uri,
     resolve_document_tokens,
     resolve_open_file,
+    resolve_scope_context,
     uri_from_file,
 )
 
@@ -707,6 +708,30 @@ class TestResolveDocumentTokens:
         # Then: the AST-linked tokens are still used
         assert result.ast_available is True
         assert result.tokens is parsed.lexer.tokens
+
+
+def test_scope_resolution_uses_one_parse_snapshot():
+    """Publishing a new result mid-request does not invalidate AST links."""
+    uri, path = "file:///a.trlc", "/a.trlc"
+    package, symbols = object(), object()
+    parsed = _fake_parsed("package A\n")
+    parsed.cu = SimpleNamespace(package=package)
+    ls = _fake_ls(path, parsed, live_source="package A\n")
+    context = ls.get_context_for_uri(uri)
+    context.vsm.stab = symbols
+    context.snapshot = MagicMock(
+        side_effect=[
+            context,
+            SimpleNamespace(vsm=SimpleNamespace(all_files={}, stab=object())),
+        ]
+    )
+
+    resolved, resolved_symbols, resolved_package = resolve_scope_context(
+        ls, uri, path
+    )
+    assert resolved.tokens is parsed.lexer.tokens
+    assert resolved_symbols is symbols
+    assert resolved_package is package
 
 
 # ---------------------------------------------------------------------------

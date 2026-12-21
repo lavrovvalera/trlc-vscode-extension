@@ -20,7 +20,6 @@
 """Hover handler."""
 
 from typing import Optional
-from urllib.parse import unquote
 
 import trlc.ast
 from lsprotocol.types import (
@@ -30,14 +29,14 @@ from lsprotocol.types import (
     MarkupKind,
     TextDocumentPositionParams,
 )
-from trlc.lexer import Source_Reference, Token
+from trlc.lexer import Token
 
 from ..server_protocol import ServerProtocol
 from ..token_utils import (
     get_location,
+    open_source_has_changed,
     resolve_identifier_at_position,
     resolve_unresolved_record_reference,
-    uri_from_file,
 )
 
 
@@ -62,14 +61,10 @@ def _type_label(declared_type: trlc.ast.Type) -> str:
 def _component_contents(
     ls: ServerProtocol, token: Token, component: trlc.ast.Composite_Component
 ) -> Optional[MarkupContent]:
-    if token.ast_link is None:
+    if token.ast_link is None or open_source_has_changed(
+        ls.workspace, component.location
+    ):
         return None
-    location = component.location
-    if isinstance(location, Source_Reference):
-        uri = unquote(uri_from_file(location.file_name))
-        doc = ls.workspace.text_documents.get(uri)
-        if doc is not None and doc.source != location.lexer.content:
-            return None
     optional = "yes" if component.optional else "no"
     text = f"Type: {_type_label(component.n_typ)}\nOptional: {optional}"
     if component.description:
