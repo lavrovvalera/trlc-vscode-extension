@@ -26,6 +26,7 @@
 # pylint: disable=redefined-outer-name  # pytest fixture names must match the fixture function name for injection
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
@@ -78,7 +79,7 @@ class TestScopeStatus:
 
         assert result["scopeId"] == "test-scope"
         assert result["parseMode"] == ParseMode.WORKSPACE.value
-        assert result["verifyMode"] is True
+        assert result["verifyMode"] is False
         # fake_ls's fixture context has two files (rsl + trlc) and both are
         # opened via ls.open_scope, so both counts land on 2.
         assert result["fileCount"] == 2
@@ -112,12 +113,20 @@ class TestScopeStatus:
         assert result["errorCount"] == 1
         assert result["warningCount"] == 2
 
-    def test_reports_the_config_applicable_to_the_uri(
-        self, fake_ls, scope_status_fn, rsl_path
+    @pytest.mark.parametrize("verify_mode", [False, True])
+    def test_reports_verify_flag_from_published_parse(
+        self, fake_ls, scope_status_fn, rsl_path, verify_mode
     ):
-        """parseMode/verifyMode come from get_config_for_uri, not a hardcoded default."""
+        """A setting change must not relabel diagnostics from an older parse."""
+        uri = uri_from_file(rsl_path)
+        context = fake_ls.get_context_for_uri(uri)
+        context.result = ParseResult(
+            vsm=SimpleNamespace(all_files={}, verify_mode=verify_mode)
+        )
         fake_ls.config = replace(
-            fake_ls.config, parse_mode=ParseMode.DIRECTORY, verify_mode=False
+            fake_ls.config,
+            parse_mode=ParseMode.DIRECTORY,
+            verify_mode=not verify_mode,
         )
 
         result = scope_status_fn(
@@ -125,7 +134,7 @@ class TestScopeStatus:
         )
 
         assert result["parseMode"] == ParseMode.DIRECTORY.value
-        assert result["verifyMode"] is False
+        assert result["verifyMode"] is verify_mode
 
     def test_fallback_reason_is_none_when_no_fallback_happened(
         self, fake_ls, scope_status_fn, rsl_path

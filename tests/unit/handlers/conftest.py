@@ -312,12 +312,12 @@ def other_parsed(tmp_path_factory):
 
 # pylint: disable-next=too-few-public-methods  # data-only stand-in; __init__ is the only interface needed
 class FakeVSM:
-    """Minimal stand-in for Vscode_Source_Manager: exposes just the two
-    attributes handlers read (``stab``, ``all_files``)."""
+    """Minimal stand-in for Vscode_Source_Manager."""
 
     def __init__(self, stab, all_files):
         self.stab = stab
         self.all_files = all_files
+        self.verify_mode = False
 
 
 @pytest.fixture

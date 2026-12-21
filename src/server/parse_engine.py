@@ -286,12 +286,11 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 )
 
     def _new_context(self, scope_id: str, uri: str) -> ParseContext:
-        ls = self._ls
-        vsm = self._vsm_factory(self._message_handler_factory(), ls.fh, ls)
+        _, vsm, config = self._create_vsm(uri)
         return ParseContext(
             scope_id=scope_id,
             result=ParseResult(vsm=vsm),
-            parse_mode=ls.get_config_for_uri(uri).parse_mode,
+            parse_mode=config.parse_mode,
         )
 
     # ------------------------------------------------------------------
@@ -374,7 +373,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             vmh,
             ls.fh,
             ls,
-            verify_mode=config.parse_mode == ParseMode.WORKSPACE,
+            verify_mode=config.verify_mode,
             exclude_patterns=getattr(config, "exclude_patterns", []),
         )
         return vmh, vsm, config
@@ -431,12 +430,8 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             return
         vmh, vsm, fallback_reason = built
 
-        # Skip the expensive parse when this scope's inputs are byte-identical
-        # to the last successful parse AND no explicitly-edited file belongs to
-        # it. Discovery already ran (cheap: dir walk + open-file reads); only
-        # process() (parse + semantic analysis + lint) is avoided. The prior
-        # ParseResult stays published, so handlers keep a valid symbol table.
-        signature = vsm.compute_input_signature()
+        # Reuse the last parse only if both inputs and verification agree.
+        signature = (vsm.verify_mode, vsm.compute_input_signature())
         prev_signature = self._scope_signatures.get(scope_id)
         scope_input_uris = {uri_from_file(path) for path in vsm.all_files}
         scope_touched = bool(dirty_uris & scope_input_uris)

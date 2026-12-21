@@ -32,7 +32,8 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
 - **Rename Symbol** — rename a symbol and update every usage (also
   requires `repo` parse mode for a workspace-wide rename).
 - **Scope status bar** — shows whether the active file's parse scope is
-  up to date; click it to see and open every file currently in that
+  up to date. After parsing, its tooltip reports the Verify setting used
+  for the displayed diagnostics. Click it to see and open files in that
   scope (same as **TRLC: Show Files In Scope** below).
 
 ### Outline and breadcrumbs
@@ -173,6 +174,9 @@ wording).
 | `Trlc Server > Hover: Description Component` | `description` | Component name whose string value is shown on hover when hovering a reference to a record object (e.g. the target of a derived_from entry). Set to an empty string to disable. Only affects object instances - hovering a type/tuple/enum name always shows its own TRLC RSL doc comment, independent of this setting. |
 | `Trlc Server > Trace: Server` | `off` | Traces communication between VS Code and the TRLC language server. Set to 'verbose' and check the '[pygls] TrlcLanguageServer' Output channel to diagnose why a file isn't parsing as expected. |
 | `Trlc Server: Log Level` | `warning` | Sets the verbosity of TRLC's diagnostic logging (client and server), shown in the '[pygls] TrlcLanguageServer' output channel and written to a rotating log file. This is separate from Trlc Server > Trace: Server, which only traces the LSP wire protocol. |
+
+The Verify setting applies to every parse mode. Disabling it skips CVC5
+verification, not ordinary parsing or checks on record values.
 
 ## Commands
 

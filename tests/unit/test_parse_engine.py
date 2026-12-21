@@ -17,15 +17,21 @@
 # You should have received a copy of the GNU General Public License
 # along with TRLC. If not, see <https://www.gnu.org/licenses/>.
 # *******************************************************************************
-"""Unit tests for trlc_lsp.parse_engine._diagnostics_changed."""
+"""Unit tests for the parse engine."""
 
 # pylint: disable=missing-class-docstring,missing-function-docstring
 # Test classes are thin scenario groupings; each test method documents
 # its own scenario via a Given/When/Then docstring or inline comment.
 
+from unittest.mock import MagicMock, patch
+
+import pytest
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
 
-from server.parse_engine import _diagnostics_changed
+from server.context_store import ContextStore
+from server.parse_engine import ParseEngine, _diagnostics_changed
+from server.server_config import ParseMode, ServerConfig
+from server.token_utils import uri_from_file
 
 
 def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
@@ -33,6 +39,58 @@ def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
     pos = Position(line=line, character=col)
     rng = Range(start=pos, end=Position(line=line, character=col + 1))
     return Diagnostic(range=rng, message=message, severity=severity)
+
+
+@pytest.mark.parametrize("parse_mode", list(ParseMode))
+def test_verify_toggle_changes_diagnostics_for_unchanged_inputs(
+    tmp_path, parse_mode
+):
+    schema = tmp_path / "verify_demo.rsl"
+    content = """\
+package VerifyDemo
+
+type Reading {
+    divisor Integer
+}
+
+checks Reading {
+    10 / divisor > 0, "result must be positive"
+}
+"""
+    schema.write_text(content, encoding="utf-8")
+    uri = uri_from_file(str(schema))
+    scope_id = tmp_path.as_uri()
+
+    ls = MagicMock()
+    ls.store = ContextStore()
+    ls.get_config_for_uri.return_value = ServerConfig(
+        parse_mode=parse_mode, verify_mode=False
+    )
+    engine = ParseEngine(ls)
+    ls.store.add_file(
+        scope_id,
+        uri,
+        content,
+        # pylint: disable-next=protected-access
+        lambda: engine._new_context(scope_id, uri),
+    )
+    context = ls.store.get_context_for_uri(uri)
+
+    def discover(vsm, *_args):
+        assert vsm.register_file(str(schema), content)
+
+    with patch("server.parse_engine.get_scope_strategy") as strategy:
+        strategy.return_value.discover.side_effect = discover
+        for verify_mode in (False, True, False):
+            ls.get_config_for_uri.return_value = ServerConfig(
+                parse_mode=parse_mode, verify_mode=verify_mode
+            )
+            engine.validate()
+            result = context.snapshot()
+            assert result.vsm.verify_mode is verify_mode
+            assert {d.code for d in result.diagnostics[uri]} == (
+                {"vcg-div-by-zero"} if verify_mode else set()
+            )
 
 
 class TestDiagnosticsChanged:

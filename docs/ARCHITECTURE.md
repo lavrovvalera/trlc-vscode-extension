@@ -415,7 +415,7 @@ sequenceDiagram
         Note over VSM: NEW instance every cycle —<br/>no symbol carryover between parses
         Engine->>Engine: strategy.discover(vsm, scope_root, config, ls)
         Engine->>VSM: compute_input_signature()
-        Note over Engine: content hash for open buffers,<br/>cheap (mtime, size) stat for disk —<br/>no full read just to check "did this change?"
+        Note over Engine: signature includes Verify,<br/>content hash for open buffers, and (mtime, size) for disk
         alt signature unchanged AND no dirty uri in this scope
             Note over Engine: skip process() entirely —<br/>prior ParseResult stays published
         else signature changed, or scope was touched
@@ -655,9 +655,9 @@ One parse cycle:
                                          scope's cycle entirely (step 4 never runs)
 
 1b. vsm.compute_input_signature()
-   └─ if unchanged since this scope's last successful parse, AND no dirty uri
-      belongs to this scope → skip step 2; the previous ParseResult stays
-      published and nothing is republished this cycle
+   └─ if inputs and Verify are unchanged since the last successful parse,
+      AND no dirty uri belongs to this scope → skip step 2; the previous
+      ParseResult stays published and nothing is republished this cycle
 
 2. vsm.process()  ← Vscode_Source_Manager (subclass of trlc.trlc.Source_Manager)
    ├─ TRLC lexer: tokenize registered files (content from File_Handler, not disk)
@@ -681,8 +681,8 @@ One parse cycle:
 `_validate_scope()` creates a new `Vscode_Source_Manager` and always re-runs
 discovery — no symbol carryover, ever. `validate()` loops over every open scope
 each cycle, not just the edited file's; what is skipped per scope is the actual
-`process()` (lex/parse/symbol-table/CVC5) when `compute_input_signature()`
-matches the last successful parse and nothing in the scope was edited (see the
+`process()` (lex/parse/symbol-table/CVC5) when both the inputs and Verify
+match the last successful parse and nothing in the scope was edited (see the
 [actor-cycle figure](#edit--parse--publish-the-actor-cycle)). A keystroke in
 folder A triggers a cheap discovery pass over B/C/D but not a full re-parse —
 "parse cheaply, skip expensively", not true incremental parsing (see

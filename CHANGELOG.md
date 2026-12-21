@@ -19,6 +19,7 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Honor the Verify setting in workspace, directory, repo, and Bazel parse modes.
 - Refresh Bazel scopes for open files when build files or settings change;
   report partial query results and back off after timeouts.
 - Remove blank lines after section opening braces and before section and record

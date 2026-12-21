@@ -70,14 +70,13 @@ def register(server: "ServerProtocol") -> None:
             return None
 
         config = ls.get_config_for_uri(params.uri)
-        # Single snapshot: vsm/diagnostics/fallback_reason must come from the
-        # same published ParseResult (see ParseContext.snapshot).
+        # Verification and diagnostics must describe the same parse.
         result = context.snapshot()
 
         return {
             "scopeId": context.scope_id,
             "parseMode": config.parse_mode.value,
-            "verifyMode": config.verify_mode,
+            "verifyMode": result.vsm.verify_mode,
             "fileCount": len(result.vsm.all_files),
             "openFileCount": ls.store.open_file_count(context),
             "errorCount": _count_by_severity(
