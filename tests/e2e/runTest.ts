@@ -73,7 +73,7 @@ async function main(): Promise<void> {
         fs.readFileSync(resolveRepoPath("tests/e2e/e2e_smoke.json"), "utf-8")
     );
 
-    const { extensionDevelopmentPath, workspaceDir, shortDataRoot } = prepareExtension(
+    const { extensionDevelopmentPath, workspaceFile, shortDataRoot } = prepareExtension(
         scenarios.completionDotTrigger.sampleText
     );
     const extensionTestsPath = path.resolve(__dirname, "suite", "index");
@@ -87,17 +87,22 @@ async function main(): Promise<void> {
         : undefined;
 
     try {
-        await runTests({
-            vscodeExecutablePath,
-            extensionDevelopmentPath,
-            extensionTestsPath,
-            launchArgs: [
-                workspaceDir,
-                "--no-sandbox",
-                `--user-data-dir=${path.join(shortDataRoot, "user-data")}`,
-                `--extensions-dir=${path.join(shortDataRoot, "extensions")}`,
-            ],
-        });
+        // The second launch reuses the user-data dir, so it is a real
+        // window reload: workspaceState written by the first phase persists.
+        for (const phase of ["first", "reload"]) {
+            await runTests({
+                vscodeExecutablePath,
+                extensionDevelopmentPath,
+                extensionTestsPath,
+                extensionTestsEnv: { TRLC_E2E_PHASE: phase },
+                launchArgs: [
+                    workspaceFile,
+                    "--no-sandbox",
+                    `--user-data-dir=${path.join(shortDataRoot, "user-data")}`,
+                    `--extensions-dir=${path.join(shortDataRoot, "extensions")}`,
+                ],
+            });
+        }
     } catch (error) {
         console.error("VSCode e2e smoke suite failed:", error);
         dumpServerLogOnFailure();

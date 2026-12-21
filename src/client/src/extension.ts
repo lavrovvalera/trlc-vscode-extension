@@ -32,7 +32,9 @@
 "use strict";
 
 import * as path from "path";
-import { commands, ExtensionContext, ExtensionMode, LogOutputChannel, TextEditor, Uri, languages, window, workspace } from "vscode";
+import {
+    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, TextEditor, Uri, languages, window, workspace,
+} from "vscode";
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -44,10 +46,20 @@ import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
 import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
 import { toScopeFileItems } from "./statusBarFormat";
-import { detectScopeSources, explicitScopeMode, localScopeSource, scopeConfiguration, ScopeSourcePrompt, type ScopeMode } from "./scopeSource";
+import {
+    applyScopeSource,
+    detectScopeSources,
+    explicitScopeMode,
+    localScopeSource,
+    scopeConfiguration,
+    scopeSourceEntries,
+    ScopeSourcePrompt,
+    type ScopeMode,
+    type ScopeSourceAction,
+    type ScopeSourceEntry,
+} from "./scopeSource";
 import {
     BazelScopeInfo,
-    describeOwner,
     formatBazelScope,
     removeMissingBazelOwner,
     storeBazelOwner,
@@ -254,55 +266,79 @@ async function showBazelScope(channel: LogOutputChannel): Promise<void> {
     }
 }
 
-async function selectBazelOwner(context: ExtensionContext): Promise<void> {
-    const scope = await currentBazelScope();
-    if (!scope) {
-        return;
-    }
-    const { uri, info } = scope;
-    const owners = info.owners.filter(owner => owner.exclusion === null);
-    if (!owners.length && !info.preferredOwner) {
-        void window.showInformationMessage("TRLC: No eligible Bazel owners. See Show Bazel Scope for details.");
-        return;
-    }
-    const picked = await window.showQuickPick([
-        { label: "Reset to automatic selection", description: "", value: null },
-        ...owners.map(owner => ({
-            label: owner.label,
-            description: describeOwner(owner),
-            detail: owner.label === info.publishedOwner ? "Current parsed scope" : undefined,
-            value: owner.label,
-        })),
-    ], { placeHolder: "TRLC: Select an owner for this file" });
-    if (!picked) {
-        return;
-    }
-    const state = context.workspaceState;
-    const previous = storedBazelOwners(state)[uri] ?? null;
-    try {
-        await storeBazelOwner(state, uri, picked.value);
-        const accepted = await client.sendRequest<boolean>(SET_BAZEL_OWNER_METHOD, {
-            uri, label: picked.value,
-        });
-        if (!accepted) {
-            throw new Error("The choice is no longer eligible.");
-        }
-    } catch (error) {
-        try {
-            if ((storedBazelOwners(state)[uri] ?? null) === picked.value) {
-                await storeBazelOwner(state, uri, previous);
-            }
-        } catch (persistenceError) {
-            void window.showWarningMessage(`TRLC: Could not restore the previous Bazel owner: ${persistenceError}`);
-        }
-        void window.showWarningMessage(`TRLC: Could not change the Bazel owner: ${error}`);
-    }
+async function pickScopeSource(folderName: string, entries: ScopeSourceEntry[]): Promise<ScopeSourceAction | undefined> {
+    const items = entries.map(entry => "separator" in entry
+        ? { label: entry.separator, kind: QuickPickItemKind.Separator }
+        : { ...entry, label: entry.picked ? `$(check) ${entry.label}` : entry.label });
+    const picked = await window.showQuickPick(items, {
+        placeHolder: `TRLC: Scope source for ${folderName}`,
+    });
+    return picked && "action" in picked ? picked.action : undefined;
 }
 
-/** Fetches the active editor's scope file list and lets the user pick one
- * to open. Wired as the status bar item's click command — a click is more
- * useful showing "what's actually in scope right now" than opening the raw
- * output channel (still reachable via "TRLC: Show Output" in the palette). */
+/** Scripted form of the picker: `{ uri, action }` skips the QuickPick. */
+interface ScopeSourceArgs {
+    uri?: string;
+    action?: ScopeSourceAction;
+}
+
+async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceArgs): Promise<void> {
+    const editor = window.activeTextEditor;
+    const document = args?.uri
+        ? workspace.textDocuments.find(open => open.uri.toString() === args.uri)
+        : editor?.document;
+    const folder = document && workspace.getWorkspaceFolder(document.uri);
+    if (!client || !document || document.languageId !== TRLC_LANGUAGE_ID || !folder) {
+        void window.showInformationMessage("TRLC: Open a .trlc/.rsl file in a workspace folder to choose its scope source.");
+        return;
+    }
+    const uri = document.uri.toString();
+    const folderKey = folder.uri.toString();
+    const state = context.workspaceState;
+    let bazel: BazelScopeInfo | undefined;
+    try {
+        // Answers null without querying unless Bazel is already the source.
+        bazel = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri }) ?? undefined;
+    } catch {
+        bazel = undefined;
+    }
+    const sourceContext = {
+        candidates: folder.uri.scheme === "file" ? detectScopeSources(folder.uri.fsPath) : [],
+        setting: explicitScopeMode(inspectParseMode(folder.uri)),
+        choice: localScopeSource(state, folderKey),
+        bazel,
+        ownerOverride: storedBazelOwners(state)[uri],
+    };
+    const action = args?.action ?? await pickScopeSource(folder.name, scopeSourceEntries(sourceContext));
+    if (!action) {
+        return;
+    }
+    const previousOwner = storedBazelOwners(state)[uri] ?? null;
+    const applied = await applyScopeSource(state, folderKey, uri, action, sourceContext);
+    if (applied.owner !== undefined) {
+        try {
+            const accepted = await client.sendRequest<boolean>(SET_BAZEL_OWNER_METHOD, { uri, label: applied.owner });
+            if (!accepted) {
+                throw new Error("The choice is no longer eligible.");
+            }
+        } catch (error) {
+            if ((storedBazelOwners(state)[uri] ?? null) === applied.owner) {
+                try {
+                    await storeBazelOwner(state, uri, previousOwner);
+                } catch (persistenceError) {
+                    void window.showWarningMessage(`TRLC: Could not restore the previous Bazel owner: ${persistenceError}`);
+                }
+            }
+            void window.showWarningMessage(`TRLC: Could not change the Bazel owner: ${error}`);
+        }
+    }
+    if (applied.configChanged) {
+        await client.sendNotification("workspace/didChangeConfiguration", { settings: null });
+    }
+    void refreshScopeStatus(window.activeTextEditor);
+}
+
+/** Fetches the active editor's scope file list and lets the user pick one to open. */
 async function showFilesInScope(): Promise<void> {
     const editor = window.activeTextEditor;
     if (!client || !editor || editor.document.languageId !== TRLC_LANGUAGE_ID) {
@@ -418,7 +454,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.subscriptions.push(
         commands.registerCommand("extension.showTrlcFilesInScope", showFilesInScope),
         commands.registerCommand("extension.showTrlcBazelScope", () => showBazelScope(channel)),
-        commands.registerCommand("extension.selectTrlcBazelOwner", () => selectBazelOwner(context))
+        commands.registerCommand(
+            "extension.selectTrlcScopeSource", (args?: ScopeSourceArgs) => selectScopeSource(context, args),
+        )
     );
 
     let pythonInterpreter: string;
@@ -454,7 +492,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
 
     // Created before client.start() so the middleware's handleWorkDoneProgress
     // (registered as part of client's options) always finds it set.
-    registerStatusBar(context, "extension.showTrlcFilesInScope");
+    registerStatusBar(context, "extension.selectTrlcScopeSource");
 
     try {
         await client.start();

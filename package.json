@@ -113,8 +113,8 @@
                 "title": "TRLC: Show Bazel Scope for Current File"
             },
             {
-                "command": "extension.selectTrlcBazelOwner",
-                "title": "TRLC: Select/Reset Bazel Owner"
+                "command": "extension.selectTrlcScopeSource",
+                "title": "TRLC: Select Scope Source…"
             }
         ],
         "configuration": {

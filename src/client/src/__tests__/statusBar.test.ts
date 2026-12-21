@@ -24,7 +24,14 @@ import type { Memento } from "vscode";
 
 import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
 import { formatStatusBarDisplay, ScopeStatus, toScopeFileItems } from "../statusBarFormat";
-import { detectScopeSources, localScopeSource, scopeConfiguration, ScopeSourcePrompt } from "../scopeSource";
+import {
+    applyScopeSource,
+    detectScopeSources,
+    localScopeSource,
+    scopeConfiguration,
+    scopeSourceEntries,
+    ScopeSourcePrompt,
+} from "../scopeSource";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -88,6 +95,84 @@ describe("scope source configuration", () => {
         } finally {
             rmSync(root, { recursive: true });
         }
+    });
+});
+
+describe("scope source picker", () => {
+    const bazel = {
+        root: "/ws", outcome: "success" as const, detail: null, selectedOwner: "//pkg:a",
+        publishedOwner: "//pkg:a", preferredOwner: null,
+        owners: [
+            { label: "//pkg:a", ruleClass: "_rule", macro: "reqs", closureSize: 3, exclusion: null },
+            { label: "//pkg:b", ruleClass: "doc", macro: null, closureSize: 2, exclusion: null },
+            { label: "//pkg:files", ruleClass: "filegroup", macro: null, closureSize: null, exclusion: "Generic" },
+        ],
+    };
+    const labels = (entries: ReturnType<typeof scopeSourceEntries>) =>
+        entries.map(entry => "separator" in entry ? `-- ${entry.separator}` : entry.label);
+
+    it("offers Bazel without owners until Bazel is the active source", () => {
+        const entries = scopeSourceEntries({
+            candidates: ["bazel"], setting: undefined, choice: undefined, bazel: undefined, ownerOverride: undefined,
+        });
+        assert.deepStrictEqual(labels(entries), [
+            "Automatic (recommended)", "-- Bazel targets", "Bazel targets", "-- Other",
+            "All TRLC files in this folder", "Files in this directory only", "Open files and their schemas",
+            "-- ", "Reset to automatic",
+        ]);
+        assert.match((entries[0] as { description: string }).description, /Bazel workspace detected/);
+    });
+
+    it("lists eligible owners with the default marked and file counts", () => {
+        const entries = scopeSourceEntries({
+            candidates: ["bazel"], setting: undefined, choice: { mode: "bazel", origin: "auto" }, bazel,
+            ownerOverride: undefined,
+        }).filter(entry => !("separator" in entry) && entry.action.type === "owner");
+        assert.deepStrictEqual(entries.map(entry => "action" in entry && [entry.label, entry.detail, entry.action]), [
+            ["//pkg:a", "Default owner · Current parsed scope", { type: "owner", label: null }],
+            ["//pkg:b", undefined, { type: "owner", label: "//pkg:b" }],
+        ]);
+        assert.match((entries[1] as { description: string }).description, /2 parse files/);
+    });
+
+    it("stores choices per folder and owners per file, and Reset restores automatic", async () => {
+        const state = workspaceState();
+        const context = { candidates: ["bazel" as const], setting: undefined };
+        assert.deepStrictEqual(
+            await applyScopeSource(state, "file:///a", "file:///a/x.trlc", { type: "mode", mode: "repo" }, context),
+            { configChanged: true, owner: undefined },
+        );
+        await applyScopeSource(state, "file:///b", "file:///b/y.trlc", { type: "automatic" }, context);
+        assert.deepStrictEqual(localScopeSource(state, "file:///a"), { mode: "repo", origin: "chosen" });
+        assert.deepStrictEqual(localScopeSource(state, "file:///b"), { mode: "bazel", origin: "auto" });
+        assert.deepStrictEqual(
+            await applyScopeSource(state, "file:///b", "file:///b/y.trlc", { type: "owner", label: "//pkg:b" }, context),
+            { configChanged: false, owner: "//pkg:b" },
+        );
+        assert.strictEqual(storedBazelOwners(state)["file:///b/y.trlc"], "//pkg:b");
+        assert.deepStrictEqual(
+            await applyScopeSource(state, "file:///b", "file:///b/y.trlc", { type: "reset" }, context),
+            { configChanged: true, owner: null },
+        );
+        assert.strictEqual(localScopeSource(state, "file:///b"), undefined);
+        assert.deepStrictEqual(storedBazelOwners(state), {});
+        assert.deepStrictEqual(localScopeSource(state, "file:///a"), { mode: "repo", origin: "chosen" });
+        assert.strictEqual(scopeConfiguration({}, localScopeSource(state, "file:///b"), undefined).parseMode, "auto");
+    });
+
+    it("lets an explicit setting win when automatic is chosen", async () => {
+        const state = workspaceState();
+        await applyScopeSource(state, "file:///a", "file:///a/x.trlc", { type: "mode", mode: "repo" }, {
+            candidates: ["bazel"], setting: "directory",
+        });
+        const applied = await applyScopeSource(state, "file:///a", "file:///a/x.trlc", { type: "automatic" }, {
+            candidates: ["bazel"], setting: "directory",
+        });
+        assert.deepStrictEqual(applied, { configChanged: true, owner: undefined });
+        assert.strictEqual(
+            scopeConfiguration({}, localScopeSource(state, "file:///a"), { workspaceValue: "directory" }).parseMode,
+            "directory",
+        );
     });
 });
 

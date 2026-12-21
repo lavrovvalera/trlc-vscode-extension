@@ -129,6 +129,17 @@ def test_explain_distinguishes_pending_selection_from_published_scope(
         ]
 
 
+def test_reset_clears_saved_owner_outside_bazel_mode(fake_ls):
+    status_mod.register(fake_ls)
+    uri = "file:///pkg/file.trlc"
+    fake_ls.config = replace(fake_ls.config, parse_mode=ParseMode.REPO)
+    select = fake_ls.get_handler(status_mod.SET_BAZEL_OWNER_METHOD)
+    with patch.object(fake_ls, "queue_event") as queue:
+        assert not select(fake_ls, status_mod.BazelOwnerParams(uri, "//:x"))
+        assert select(fake_ls, status_mod.BazelOwnerParams(uri))
+        assert queue.call_args_list == [call("bazel_owner", uri, None)]
+
+
 class TestScopeStatus:
     def test_unbound_bazel_file_reports_source_without_a_published_owner(
         self, fake_ls, scope_status_fn

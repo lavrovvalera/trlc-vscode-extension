@@ -179,10 +179,14 @@ def register(server: "ServerProtocol") -> None:
 
     @server.feature(SET_BAZEL_OWNER_METHOD)
     def set_bazel_owner(ls, params: BazelOwnerParams) -> bool:
-        """Schedule selection and diagnostic reconciliation on the worker."""
-        if ls.get_config_for_uri(params.uri).parse_mode != ParseMode.BAZEL:
-            return False
+        """Schedule selection and diagnostic reconciliation on the worker.
+
+        Clearing is accepted in every mode so a reset made while another
+        source is active cannot resurface once Bazel is chosen again.
+        """
         if params.label is not None:
+            if ls.get_config_for_uri(params.uri).parse_mode != ParseMode.BAZEL:
+                return False
             discovery = ls.bazel_discovery.get(params.uri)
             if discovery is None or not any(
                 owner.target.label == params.label

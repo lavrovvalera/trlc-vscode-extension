@@ -63,9 +63,12 @@ export interface StatusBarDisplay {
     tooltip: string;
 }
 
+const CHANGE_SOURCE_HINT = "Click or run TRLC: Select Scope Source… to change how files are found.";
+
 function scopeTooltip(status: ScopeStatus): string {
     if (!status.scopeId) {
-        return "No scope has been published. Run TRLC: Show Bazel Scope for Current File for details.";
+        return "No scope has been published. Run TRLC: Show Bazel Scope for Current File for details.\n"
+            + CHANGE_SOURCE_HINT;
     }
     const lines = [
         `TRLC parse scope: ${status.scopeId}`,
@@ -90,6 +93,7 @@ function scopeTooltip(status: ScopeStatus): string {
         };
         lines.push(`Scope source: ${origins[status.scopeSourceOrigin]}`);
     }
+    lines.push(CHANGE_SOURCE_HINT);
     return lines.join("\n");
 }
 
