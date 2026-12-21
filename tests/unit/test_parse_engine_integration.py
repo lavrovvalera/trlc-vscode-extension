@@ -871,6 +871,30 @@ class _ControllableFakeVSM:
         """No-op: discover() calls this, this fake doesn't track files."""
 
 
+@pytest.mark.parametrize("parse_mode", list(ParseMode))
+@pytest.mark.parametrize("verify_mode", [False, True])
+def test_source_manager_receives_verify_setting_for_every_parse_mode(
+    engine, ls_stub, parse_mode, verify_mode
+):
+    config = ServerConfig(parse_mode=parse_mode, verify_mode=verify_mode)
+    ls_stub.get_config_for_uri.return_value = config
+    factory = MagicMock()
+    engine._vsm_factory = factory
+    vmh = MagicMock()
+    engine._message_handler_factory = MagicMock(return_value=vmh)
+
+    _, _, actual_config = engine._create_vsm("file:///sample.rsl")
+
+    factory.assert_called_once_with(
+        vmh,
+        ls_stub.fh,
+        ls_stub,
+        verify_mode=verify_mode,
+        exclude_patterns=(),
+    )
+    assert actual_config is config
+
+
 class TestInputSignatureReuse:
     SCOPE_ID = "file:///tmp/reuse-test"
 

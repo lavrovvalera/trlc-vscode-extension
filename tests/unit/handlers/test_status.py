@@ -112,20 +112,22 @@ class TestScopeStatus:
         assert result["errorCount"] == 1
         assert result["warningCount"] == 2
 
+    @pytest.mark.parametrize("parse_mode", list(ParseMode))
+    @pytest.mark.parametrize("verify_mode", [False, True])
     def test_reports_the_config_applicable_to_the_uri(
-        self, fake_ls, scope_status_fn, rsl_path
+        self, fake_ls, scope_status_fn, rsl_path, parse_mode, verify_mode
     ):
-        """parseMode/verifyMode come from get_config_for_uri, not a hardcoded default."""
+        """Status reports the configured parse mode and verification setting."""
         fake_ls.config = replace(
-            fake_ls.config, parse_mode=ParseMode.DIRECTORY, verify_mode=False
+            fake_ls.config, parse_mode=parse_mode, verify_mode=verify_mode
         )
 
         result = scope_status_fn(
             fake_ls, status_mod.ScopeStatusParams(uri=uri_from_file(rsl_path))
         )
 
-        assert result["parseMode"] == ParseMode.DIRECTORY.value
-        assert result["verifyMode"] is False
+        assert result["parseMode"] == parse_mode.value
+        assert result["verifyMode"] is verify_mode
 
     def test_fallback_reason_is_none_when_no_fallback_happened(
         self, fake_ls, scope_status_fn, rsl_path

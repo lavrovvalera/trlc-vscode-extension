@@ -164,7 +164,7 @@ wording).
 | Setting | Default | Description |
 |---|---|---|
 | `Trlc Server: Parse Mode` | `workspace` | Controls file discovery strategy. workspace: open files + includes (fast, interactive); directory: single directory non-recursive (monorepos); repo: all .rsl/.trlc files (needed for rename/references); bazel: Bazel TRLC targets (requires WORKSPACE/MODULE.bazel). |
-| `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
+| `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks in every parse mode. Significantly increases parse time. |
 | `Trlc Server: Exclude Patterns` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
 | `Trlc Server > Bazel: Executable` | `bazel` | Path to the bazel executable for parseMode: bazel. |
 | `Trlc Server > Bazel: Rule Classes` | *(see package.json)* | Bazel rule class names (internal/private rule names from trlc.bzl) to include in parseMode: bazel discovery. Customize for third-party TRLC macros. |

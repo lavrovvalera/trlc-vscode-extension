@@ -374,7 +374,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             vmh,
             ls.fh,
             ls,
-            verify_mode=config.parse_mode == ParseMode.WORKSPACE,
+            verify_mode=config.verify_mode,
             exclude_patterns=getattr(config, "exclude_patterns", []),
         )
         return vmh, vsm, config
