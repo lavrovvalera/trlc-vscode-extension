@@ -335,7 +335,7 @@ def _parse_all_config(config: ServerConfig) -> ServerConfig:
     driven) notion of "everything" — forcing REPO there would silently and
     permanently drop the user out of Bazel-target scoping onto a raw
     recursive filesystem walk, so BAZEL mode is left untouched (its cache is
-    cleared by ``ls.queue_event("reparse")`` instead, forcing a fresh
+    cleared by ``ls.queue_event("parse_all")`` instead, forcing a fresh
     `bazel query` on next parse).
     """
     if config.parse_mode in (ParseMode.WORKSPACE, ParseMode.DIRECTORY):
@@ -354,7 +354,7 @@ def cmd_parse_all(ls, *_args):
     ls.apply_config(_parse_all_config(ls.config))
     for folder_uri, folder_cfg in ls.store.folder_config_items():
         ls.apply_config(_parse_all_config(folder_cfg), folder_uri)
-    ls.queue_event("reparse")
+    ls.queue_event("parse_all")
 
 
 # AST-available and lex-fallback paths each need their own set of resolved

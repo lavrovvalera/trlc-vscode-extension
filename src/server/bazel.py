@@ -48,17 +48,7 @@ if TYPE_CHECKING:
 
 
 class BazelUnavailable(Exception):
-    """Base: Bazel cannot be used at all for a workspace/folder — no
-    workspace root found, ``bazel query`` failed, or building the target
-    manager raised unexpectedly.
-
-    Distinct from a query that *succeeded* but simply found nothing
-    relevant to one particular file (no targets, no srcs, file not owned
-    by any target) — that is not a failure and keeps its own quiet
-    directory-mode fallback (see ``scope_strategies.py``). Only this
-    branch — genuine Bazel-is-broken conditions — surfaces as a popup with
-    no fallback; see :func:`resolve_bazel_manager`.
-    """
+    """Bazel discovery cannot provide a usable parse scope."""
 
 
 class BazelWorkspaceNotFoundError(BazelUnavailable):
@@ -98,6 +88,36 @@ class BazelQueryError(BazelUnavailable):
         if self.stderr:
             detail += f"\nstderr: {self.stderr}"
         super().__init__(detail)
+
+
+class BazelTargetNotFoundError(BazelUnavailable):
+    """The label resolved earlier but is no longer returned by Bazel."""
+
+
+@dataclass(frozen=True)
+class BazelQueryResult:
+    """Bazel XML and the error excerpt, if only partial results are usable."""
+
+    xml: str
+    partial_error: Optional[str] = None
+
+    @property
+    def warning(self) -> Optional[str]:
+        """Describe partial results without treating them as a clean query."""
+        if self.partial_error is None:
+            return None
+        return (
+            f"Bazel query returned partial results (exit code 3): "
+            f"{self.partial_error}"
+        )
+
+
+@dataclass(frozen=True)
+class BazelTargetClosure:
+    """Parse sources returned by a target's dependency query."""
+
+    files: List[str]
+    warning: Optional[str] = None
 
 
 @dataclass
@@ -155,7 +175,8 @@ class BazelClient:
         self.rule_classes = rule_classes or list(DEFAULT_TRLC_RULE_CLASSES)
         self.use_shared_server = use_shared_server
         self.query_timeout_seconds = query_timeout_seconds
-        self._targets_cache: Dict[str, BazelTarget] = {}
+        self._targets_cache: Optional[List[BazelTarget]] = None
+        self.discovery_warning: Optional[str] = None
         self._query_lock = threading.Lock()
 
     @property
@@ -245,32 +266,34 @@ class BazelClient:
     def find_trlc_targets(self) -> List[BazelTarget]:
         """Return all TRLC Bazel targets; cached after first call."""
         with self._query_lock:
-            if self._targets_cache:
-                return list(self._targets_cache.values())
+            if self._targets_cache is not None:
+                return list(self._targets_cache)
 
             rule_pattern = "|".join(sorted(self.rule_classes))
             # Raises BazelQueryError on failure; an empty (but successful)
             # query result is a valid "no targets" answer, not an error.
-            xml_text = self._run_bazel_query_xml(
+            result = self._run_bazel_query_xml(
                 f'kind("{rule_pattern}", //...)'
             )
-            if not xml_text:
-                return []
-
-            targets = _parse_xml_targets(xml_text, self.rule_classes)
-            for t in targets:
-                self._targets_cache[t.label] = t
+            targets = (
+                _parse_xml_targets(result.xml, self.rule_classes)
+                if result.xml
+                else []
+            )
+            self._targets_cache = targets
+            self.discovery_warning = result.warning
 
             LOGGER.info("Found %d TRLC targets in workspace", len(targets))
-            return targets
+            return list(targets)
 
     def clear_cache(self):
         """Discard cached target list so next call re-queries."""
         with self._query_lock:
-            self._targets_cache = {}
+            self._targets_cache = None
+            self.discovery_warning = None
 
-    def run_deps_query_xml(self, label: str) -> str:
-        """Run ``bazel query 'deps("<label>")'`` and return the raw XML.
+    def run_deps_query_xml(self, label: str) -> BazelQueryResult:
+        """Run ``bazel query 'deps("<label>")'`` and return its result.
 
         Unlike :meth:`find_trlc_targets`'s ``kind(pattern, //...)`` query
         (scoped to the main repo's own package tree under Bzlmod), ``deps()``
@@ -284,8 +307,8 @@ class BazelClient:
         """
         return self._run_bazel_query_xml(f'deps("{label}")')
 
-    def _run_bazel_query_xml(self, query: str) -> str:
-        """Run bazel query --output=xml and return raw XML string."""
+    def _run_bazel_query_xml(self, query: str) -> BazelQueryResult:
+        """Run a Bazel query with XML output and keep-going enabled."""
         cmd = [
             self.bazel_executable,
             "query",
@@ -298,8 +321,8 @@ class BazelClient:
             cmd.insert(1, f"--output_base={self._query_output_base}")
         return self._run_bazel(cmd)
 
-    def _run_bazel(self, cmd: List[str]) -> str:
-        """Execute cmd and return stdout.
+    def _run_bazel(self, cmd: List[str]) -> BazelQueryResult:
+        """Execute cmd and preserve whether its XML is partial.
 
         Raises :class:`BazelQueryError` on any failure (timeout, missing
         executable, OS error, non-tolerated exit code) so callers can tell
@@ -341,7 +364,14 @@ class BazelClient:
                 returncode=result.returncode,
                 stderr=result.stderr,
             )
-        return result.stdout
+        partial_error = None
+        if result.returncode == 3:
+            stderr = result.stderr.strip()
+            errors = [
+                line for line in stderr.splitlines() if line.startswith("ERROR:")
+            ]
+            partial_error = ("\n".join(errors) or stderr or "no error text")[:500]
+        return BazelQueryResult(result.stdout, partial_error)
 
 
 #: Reject implausibly large `bazel query --output=xml` output before parsing.
@@ -353,23 +383,25 @@ class BazelClient:
 _MAX_XML_BYTES = 64 * 1024 * 1024
 
 
+def _query_xml_root(xml_text: str) -> ET.Element:
+    if len(xml_text) > _MAX_XML_BYTES:
+        raise BazelQueryError(
+            f"Bazel query XML output is too large ({len(xml_text)} bytes)"
+        )
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as e:
+        raise BazelQueryError(f"Invalid Bazel query XML: {e}") from e
+    if root.tag not in ("query", "query_result"):
+        raise BazelQueryError(f"Invalid Bazel query XML root: {root.tag}")
+    return root
+
+
 def _parse_xml_targets(
     xml_text: str, rule_classes: List[str]
 ) -> List[BazelTarget]:
     """Parse bazel query --output=xml into BazelTarget list."""
-    if len(xml_text) > _MAX_XML_BYTES:
-        LOGGER.error(
-            "Bazel XML output too large (%d bytes > %d); refusing to parse",
-            len(xml_text),
-            _MAX_XML_BYTES,
-        )
-        return []
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as e:
-        LOGGER.error("Failed to parse Bazel XML output: %s", e)
-        return []
-
+    root = _query_xml_root(xml_text)
     allowed = frozenset(rule_classes)
     targets = []
     for rule_elem in root.findall("rule"):
@@ -403,7 +435,7 @@ def _parse_xml_targets(
     return targets
 
 
-def _parse_xml_source_files(xml_text: str) -> List[str]:
+def _parse_xml_closure(result: BazelQueryResult, label: str) -> BazelTargetClosure:
     """Extract absolute ``.trlc``/``.rsl`` file paths from a ``bazel query
     --output=xml`` result's ``<source-file>`` elements.
 
@@ -412,18 +444,9 @@ def _parse_xml_source_files(xml_text: str) -> List[str]:
     (e.g. landing inside ``external/<repo>+/...``) without this extension
     having to reimplement Bazel's external-repo checkout layout itself.
     """
-    if len(xml_text) > _MAX_XML_BYTES:
-        LOGGER.error(
-            "Bazel XML output too large (%d bytes > %d); refusing to parse",
-            len(xml_text),
-            _MAX_XML_BYTES,
-        )
-        return []
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as e:
-        LOGGER.error("Failed to parse Bazel XML output: %s", e)
-        return []
+    if not result.xml and result.warning:
+        return BazelTargetClosure([], result.warning)
+    root = _query_xml_root(result.xml)
 
     paths: List[str] = []
     for elem in root.findall("source-file"):
@@ -434,7 +457,21 @@ def _parse_xml_source_files(xml_text: str) -> List[str]:
         path = location.rsplit(":", 2)[0] if location else ""
         if path.endswith((".trlc", ".rsl")):
             paths.append(path)
-    return paths
+    if not paths:
+        missing = (
+            f"Skipping '{label}': no such target",
+            f"Skipping '{label}': no such package",
+        )
+        label_found = any(node.get("name") == label for node in root)
+        if not label_found and (
+            result.partial_error is None
+            or any(text in result.partial_error for text in missing)
+        ):
+            detail = f"Bazel target no longer exists: {label}"
+            if result.warning:
+                detail += f"\n{result.warning}"
+            raise BazelTargetNotFoundError(detail)
+    return BazelTargetClosure(paths, result.warning)
 
 
 def _list_attr_from_elem(rule_elem: ET.Element, attr_name: str) -> List[str]:
@@ -487,7 +524,12 @@ class BazelTargetManager:
         #: files_for_target. Separate from _targets/absolute_srcs,
         #: which build_targets() computes eagerly for every target purely
         #: to build the (local-only) file->target reverse mapping below.
-        self._resolved_closures: Dict[str, List[str]] = {}
+        self._resolved_closures: Dict[str, BazelTargetClosure] = {}
+
+    @property
+    def discovery_warning(self) -> Optional[str]:
+        """Warning for a partial workspace-wide target query, if any."""
+        return self.bazel_client.discovery_warning
 
     @property
     def targets(self) -> Dict[str, BazelTargetFiles]:
@@ -609,7 +651,7 @@ class BazelTargetManager:
             # label — this DFS's job is "best-effort file set", not
             # propagating a query failure out of the middle of a walk.
             try:
-                return self.files_for_target(label)
+                return self.files_for_target(label).files
             except BazelUnavailable:
                 return []
 
@@ -650,7 +692,7 @@ class BazelTargetManager:
         with self._lock:
             return list(self._file_to_targets.get(key, []))
 
-    def files_for_target(self, target_label: str) -> List[str]:
+    def files_for_target(self, target_label: str) -> BazelTargetClosure:
         """Return every file in *target_label*'s full transitive parse
         closure (srcs + specs + deps, including cross-repository labels).
 
@@ -662,13 +704,13 @@ class BazelTargetManager:
         with self._lock:
             cached = self._resolved_closures.get(target_label)
             if cached is not None:
-                return list(cached)
-        files = self._resolve_target_closure(target_label)
+                return cached
+        closure = self._resolve_target_closure(target_label)
         with self._lock:
-            self._resolved_closures[target_label] = files
-        return list(files)
+            self._resolved_closures[target_label] = closure
+        return closure
 
-    def _resolve_target_closure(self, label: str) -> List[str]:
+    def _resolve_target_closure(self, label: str) -> BazelTargetClosure:
         """Full parse-relevant file set for *label* via Bazel's own
         dependency-graph traversal (`bazel query deps()`), rather than the
         manual `specs`/`deps` recursion `_collect_files_for_target` does for
@@ -687,10 +729,9 @@ class BazelTargetManager:
         specific to one already-resolved target's deps query, not the
         workspace-level "Bazel unusable" conditions that function covers.
         """
-        xml_text = self.bazel_client.run_deps_query_xml(label)
-        if not xml_text:
-            return []
-        return _parse_xml_source_files(xml_text)
+        return _parse_xml_closure(
+            self.bazel_client.run_deps_query_xml(label), label
+        )
 
     def invalidate(self):
         """Clear all cached target information."""
@@ -894,6 +935,18 @@ class BazelManagerCache:
         #: after a real recovery always follows a clear() anyway and warns
         #: again correctly.
         self._warned_keys: Set[Hashable] = set()
+        self._scope_warnings: Dict[str, str] = {}
+
+    def update_scope_warning(self, scope_id: str, reason: Optional[str]) -> bool:
+        """Return true only when a scope enters a different warning state."""
+        with self._lock:
+            if reason is None:
+                self._scope_warnings.pop(scope_id, None)
+                return False
+            if self._scope_warnings.get(scope_id) == reason:
+                return False
+            self._scope_warnings[scope_id] = reason
+            return True
 
     def get_or_build(
         self,
@@ -998,7 +1051,7 @@ class BazelManagerCache:
                 )
             }
 
-    def clear(self) -> None:
+    def clear(self, *, reset_scope_warnings: bool = False) -> None:
         """Drop cached managers (including negative-cached failures) so the
         next parse re-queries Bazel.
 
@@ -1021,3 +1074,5 @@ class BazelManagerCache:
                 still_building[cache_key] = entry
             self._entries = still_building
             self._warned_keys.clear()
+            if reset_scope_warnings:
+                self._scope_warnings.clear()

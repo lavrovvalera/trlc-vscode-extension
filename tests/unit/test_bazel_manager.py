@@ -38,12 +38,14 @@ from server.bazel import (
     BazelClient,
     BazelManagerCache,
     BazelQueryError,
+    BazelQueryResult,
     BazelTarget,
     BazelTargetManager,
+    BazelTargetNotFoundError,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
     _is_bazel_error_retryable,
-    _parse_xml_source_files,
+    _parse_xml_closure,
     resolve_bazel_manager,
 )
 from server.server_config import ServerConfig
@@ -421,7 +423,9 @@ class TestCollectFilesForTarget:
 </query_result>
 """
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=deps_xml
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(deps_xml),
         ) as mock_query:
             # When: collecting files for that label
             files = manager._collect_files_for_target(
@@ -466,7 +470,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             # When: building contexts from the query
             targets = manager.build_targets()
@@ -506,7 +510,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             # When: building contexts
             # Then: the missing file is excluded, not a crash
@@ -537,7 +541,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ) as mock_query:
             first = manager.build_targets()
             second = manager.build_targets()
@@ -551,7 +555,7 @@ class TestBuildContextsAndInvalidate:
         manager.invalidate()
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ) as mock_query_after_invalidate:
             manager.build_targets()
         assert mock_query_after_invalidate.call_count == 1
@@ -577,7 +581,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             manager.build_targets()
         assert manager.targets
@@ -592,7 +596,7 @@ class TestBuildContextsAndInvalidate:
 
 
 class TestParseXmlSourceFiles:
-    """`_parse_xml_source_files` — the `<source-file location="...">`
+    """`_parse_xml_closure` — the `<source-file location="...">`
     extraction `files_for_target` relies on for its `deps()`-based
     closure, including a location string pointing outside the workspace
     root (an external Bzlmod repo's checkout) that `label_to_abs_path`'s
@@ -605,7 +609,7 @@ class TestParseXmlSourceFiles:
   <source-file name="//pkg:a.rsl" location="/ws/pkg/a.rsl:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == [
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
             "/ws/pkg/a.trlc",
             "/ws/pkg/a.rsl",
         ]
@@ -621,7 +625,9 @@ class TestParseXmlSourceFiles:
   <source-file name="//cfg:x.yaml" location="/ws/cfg/x.yaml:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == ["/ws/pkg/a.trlc"]
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
+            "/ws/pkg/a.trlc"
+        ]
 
     def test_resolves_a_cross_repo_location_outside_the_workspace_root(self):
         """Bazel's own `location` for an external-repo file lands under its
@@ -635,16 +641,23 @@ class TestParseXmlSourceFiles:
                 location="/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == [
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
             "/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl"
         ]
 
-    def test_empty_query_result_returns_no_files(self):
-        xml = '<?xml version="1.0"?>\n<query_result></query_result>\n'
-        assert not _parse_xml_source_files(xml)
+    def test_active_target_without_trlc_sources_is_not_missing(self):
+        xml = '<query><rule name="//pkg:a"/></query>'
+        assert not _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files
 
-    def test_malformed_xml_returns_empty_list_not_an_exception(self):
-        assert not _parse_xml_source_files("<not><valid")
+    def test_malformed_xml_is_not_treated_as_no_files(self):
+        with pytest.raises(BazelQueryError, match="Invalid Bazel"):
+            _parse_xml_closure(BazelQueryResult("<not><valid"), "//pkg:a")
+
+    def test_empty_partial_query_does_not_claim_a_target_disappeared(self):
+        result = BazelQueryResult("<query/>", "ERROR: error loading package")
+        closure = _parse_xml_closure(result, "//pkg:a")
+        assert not closure.files
+        assert "error loading package" in closure.warning
 
 
 class TestGetFilesForContextClosure:
@@ -671,9 +684,11 @@ class TestGetFilesForContextClosure:
         which is what lets it cross repository boundaries."""
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
-            files = manager.files_for_target("//pkg:feature_requirements")
+            files = manager.files_for_target("//pkg:feature_requirements").files
 
         mock_query.assert_called_once_with(
             'deps("//pkg:feature_requirements")'
@@ -689,7 +704,9 @@ class TestGetFilesForContextClosure:
         parse cycle."""
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:feature_requirements")
             manager.files_for_target("//pkg:feature_requirements")
@@ -699,7 +716,9 @@ class TestGetFilesForContextClosure:
     def test_different_labels_are_resolved_independently(self, tmp_path):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:a")
             manager.files_for_target("//pkg:b")
@@ -709,7 +728,9 @@ class TestGetFilesForContextClosure:
     def test_invalidate_clears_the_memoized_closure_cache(self, tmp_path):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:feature_requirements")
             manager.invalidate()
@@ -717,9 +738,20 @@ class TestGetFilesForContextClosure:
 
         assert mock_query.call_count == 2
 
-    def test_empty_deps_result_returns_empty_list(self, tmp_path):
+    @pytest.mark.parametrize(
+        "error", [None, "ERROR: Skipping '//pkg:nothing': no such target"]
+    )
+    def test_empty_deps_result_for_removed_target_names_the_target(
+        self, tmp_path, error
+    ):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=""
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult("<query/>", error),
         ):
-            assert not manager.files_for_target("//pkg:nothing")
+            with pytest.raises(
+                BazelTargetNotFoundError,
+                match="Bazel target no longer exists: //pkg:nothing",
+            ):
+                manager.files_for_target("//pkg:nothing")

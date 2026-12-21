@@ -766,7 +766,7 @@ class TestCmdParseAll:
             server.store.get_config_for_uri(FOLDER_URI).parse_mode
             is ParseMode.REPO
         )
-        assert ("reparse", None, None) in server._events
+        assert ("parse_all", None, None) in server._events
 
     def test_switches_every_folder_config_independently(
         self,
@@ -807,7 +807,7 @@ class TestCmdParseAll:
         # used per-folder rather than a single shared REPO config object.
         assert first_cfg.bazel_executable == "first-bazel"
         assert second_cfg.bazel_executable == "second-bazel"
-        assert ("reparse", None, None) in server._events
+        assert ("parse_all", None, None) in server._events
 
     def test_bazel_mode_is_left_untouched(
         self,
@@ -835,7 +835,7 @@ class TestCmdParseAll:
             server.store.get_config_for_uri(FOLDER_URI).parse_mode
             is ParseMode.BAZEL
         )
-        assert ("reparse", None, None) in server._events
+        assert ("parse_all", None, None) in server._events
 
     def test_repo_mode_is_left_untouched(
         self,
@@ -853,4 +853,4 @@ class TestCmdParseAll:
 
         # Then: it stays in REPO mode, and a reparse still happens
         assert server.store.default_config.parse_mode is ParseMode.REPO
-        assert ("reparse", None, None) in server._events
+        assert ("parse_all", None, None) in server._events

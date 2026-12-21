@@ -163,7 +163,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         """Enqueue a parse event and wake the worker thread.
 
         *kind* is one of ``"open"``, ``"change"``, ``"delete"``,
-        ``"reparse"``, or ``"reparse_files"``.
+        ``"reparse"``, ``"parse_all"``, or ``"reparse_files"``.
         """
         with self._queue_lock:
             self._queue.appendleft((kind, uri, content))
@@ -204,6 +204,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         """Apply editor events and rebind scopes before parsing."""
         while True:
             reparse = False
+            parse_all = False
             opened = set()
             previous_diagnostics = set()
             with self._queue_lock:
@@ -217,8 +218,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                             self._dirty_uris.add(uri)
                             if action == "open":
                                 opened.add(uri)
-                    elif action == "reparse":
+                    elif action in ("reparse", "parse_all"):
                         reparse = True
+                        parse_all |= action == "parse_all"
                     elif action == "delete":
                         self._ls.fh.delete_files(uri)
                         self._ls.store.remove_file(uri)
@@ -226,7 +228,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                         opened.discard(uri)
 
             if reparse:
-                self._ls.bazel_cache.clear()
+                self._ls.bazel_cache.clear(reset_scope_warnings=parse_all)
                 opened = self._ls.fh.snapshot().keys()
                 self._dirty_uris.update(opened)
                 previous_diagnostics = self._published_diagnostic_uris()

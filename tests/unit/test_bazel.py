@@ -40,6 +40,7 @@ from server.bazel import (
     BazelClient,
     BazelManagerCache,
     BazelQueryError,
+    BazelQueryResult,
     BazelTargetManager,
     _parse_xml_targets,
     build_target_manager,
@@ -110,12 +111,9 @@ class TestParseXmlTargets:
         # Then: only the matching rule is returned
         assert [t.label for t in targets] == ["//pkg/a:feature_requirements"]
 
-    def test_malformed_xml_returns_empty_list(self):
-        """Unparseable XML is a recoverable condition (logged), not a crash."""
-        # Given: XML that isn't well-formed
-        # When: parsing it
-        # Then: an empty list is returned, not an exception
-        assert not _parse_xml_targets("<not valid xml", ["_trlc_requirement"])
+    def test_malformed_xml_is_reported_as_a_query_error(self):
+        with pytest.raises(BazelQueryError, match="Invalid Bazel query XML"):
+            _parse_xml_targets("<not valid xml", ["_trlc_requirement"])
 
     def test_oversized_xml_is_rejected_before_parsing(self):
         """Defense-in-depth: implausibly large query output is refused
@@ -125,7 +123,8 @@ class TestParseXmlTargets:
         huge = "<query_result></query_result>" + " " * (64 * 1024 * 1024 + 1)
         # When: parsing it
         # Then: it is rejected outright, never handed to the XML parser
-        assert not _parse_xml_targets(huge, ["_trlc_requirement"])
+        with pytest.raises(BazelQueryError, match="XML output is too large"):
+            _parse_xml_targets(huge, ["_trlc_requirement"])
 
 
 class TestLabelToAbsPath:
@@ -271,17 +270,19 @@ class TestRunBazel:
         assert exc_info.value.returncode == 1
         assert exc_info.value.stderr == "boom"
 
-    def test_returncode_3_partial_success_returns_stdout(self, tmp_path):
-        """rc=3 (some targets failed, some succeeded) is still usable output."""
-        # Given: subprocess.run reporting the rc=3 partial-success case
+    def test_partial_success_preserves_xml_and_the_error_excerpt(self, tmp_path):
         client = self._client(tmp_path)
-        result = MagicMock(returncode=3, stdout="<query_result/>", stderr="")
+        result = MagicMock(
+            returncode=3,
+            stdout="<query/>",
+            stderr="INFO: loading packages\nERROR: a package failed to load\n",
+        )
         with patch("server.bazel.subprocess.run", return_value=result):
-            # When: the query is run
-            # Then: the query's stdout is still returned as usable output
-            assert client._run_bazel(["bazel", "query", "//..."]) == (
-                "<query_result/>"
-            )
+            query = client._run_bazel(["bazel", "query", "//..."])
+        assert query.xml == "<query/>"
+        assert "partial results" in query.warning
+        assert "ERROR: a package failed to load" in query.warning
+        assert "INFO: loading" not in query.warning
 
 
 # pylint: disable-next=too-few-public-methods  # single test for build_target_manager's config wiring
@@ -310,7 +311,7 @@ class TestFindTrlcTargetsCache:
         )
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=_SAMPLE_XML,
+            return_value=BazelQueryResult(_SAMPLE_XML),
         ) as mock_query:
             # When: find_trlc_targets is called twice
             first = client.find_trlc_targets()
@@ -329,7 +330,7 @@ class TestFindTrlcTargetsCache:
         )
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=_SAMPLE_XML,
+            return_value=BazelQueryResult(_SAMPLE_XML),
         ) as mock_query:
             client.find_trlc_targets()
             # When: the cache is cleared and targets are queried again
