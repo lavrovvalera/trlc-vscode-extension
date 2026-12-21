@@ -31,6 +31,8 @@ import collections
 import logging
 import threading
 import time
+from collections.abc import Iterable
+from functools import partial
 from typing import TYPE_CHECKING, Callable
 
 from lsprotocol.types import (
@@ -204,61 +206,63 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     def _drain_and_validate(self) -> None:
         """Apply editor events and rebind scopes before parsing."""
         while True:
-            reparse = False
-            parse_all = False
-            opened = set()
-            previous_diagnostics = set()
             with self._queue_lock:
                 if not self._queue:
                     return
-                while self._queue:
-                    action, uri, content = self._queue.pop()
-                    if action in ("open", "change"):
-                        self._ls.fh.update_files(uri, content)
-                        if uri:
-                            self._dirty_uris.add(uri)
-                            if action == "open":
-                                opened.add(uri)
-                    elif action in ("reparse", "parse_all"):
-                        reparse = True
-                        parse_all |= action == "parse_all"
-                    elif action == "delete":
-                        self._ls.fh.delete_files(uri)
-                        self._ls.store.remove_file(uri)
-                        self._dirty_uris.discard(uri)
-                        opened.discard(uri)
-                        self._unbound_bazel_uris.discard(uri)
+                events = self._queue
+                self._queue = collections.deque()
 
-            if reparse:
-                self._ls.bazel_cache.clear(reset_scope_warnings=parse_all)
-                opened = self._ls.fh.snapshot().keys()
-                self._dirty_uris.update(opened)
-                previous_diagnostics = self._published_diagnostic_uris()
-            else:
-                opened.update(self._unbound_bazel_uris)
+            opened, refresh, removed = self._apply_events(reversed(events))
+            if refresh is not None:
+                self._ls.bazel_cache.clear(
+                    reset_scope_warnings=refresh == "parse_all"
+                )
+                files = self._ls.fh.snapshot()
+                self._dirty_uris.update(files)
+                self._bind_open_files(files, files, removed)
+            elif candidates := opened | self._unbound_bazel_uris:
+                files = self._ls.fh.snapshot()
+                self._bind_open_files(
+                    files, (uri for uri in files if uri in candidates), removed
+                )
+            self.validate(removed)
 
-            # Scope resolution can launch a Bazel query. Do not hold the
-            # queue lock while the editor is still sending changes.
-            if opened:
-                self._bind_open_files(opened)
-            self.validate()
-            if previous_diagnostics:
-                removed = previous_diagnostics - self._published_diagnostic_uris()
-                for uri in removed:
-                    self._ls.text_document_publish_diagnostics(
-                        PublishDiagnosticsParams(uri=uri, diagnostics=[])
-                    )
+    def _apply_events(
+        self, events: Iterable[tuple[str, str, str]]
+    ) -> tuple[set[str], str | None, set[str]]:
+        opened = set()
+        refresh = None
+        removed = set()
+        for action, uri, content in events:
+            if action in ("open", "change"):
+                self._ls.fh.update_files(uri, content)
+                if uri:
+                    self._dirty_uris.add(uri)
+                    if action == "open":
+                        opened.add(uri)
+            elif action in ("reparse", "parse_all"):
+                if refresh != "parse_all":
+                    refresh = action
+            elif action == "delete":
+                self._ls.fh.delete_files(uri)
+                self._remove_open_file(uri, removed)
+                self._dirty_uris.discard(uri)
+                opened.discard(uri)
+                self._unbound_bazel_uris.discard(uri)
+        return opened, refresh, removed
 
-    def _published_diagnostic_uris(self) -> set:
-        return {
-            uri
-            for context in self._ls.store.snapshot_contexts().values()
-            for uri in context.snapshot().diagnostics
-        }
+    def _remove_open_file(self, uri: str, removed: set[str]) -> None:
+        store = self._ls.store
+        context = store.get_context_for_uri(uri)
+        store.remove_file(uri)
+        if context is not None and not store.open_file_count(context):
+            self._scope_signatures.pop(context.scope_id, None)
+            removed.update(context.snapshot().diagnostics)
 
-    def _bind_open_files(self, uris) -> None:
+    def _bind_open_files(
+        self, files: dict[str, str], uris: Iterable[str], removed: set[str]
+    ) -> None:
         ls = self._ls
-        files = ls.fh.snapshot()
         for uri in uris:
             old_scope = ls.store.scope_id_for_uri(uri)
             scope_id = ls.uri_to_scope_id(uri)
@@ -272,13 +276,13 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             if old_scope == scope_id:
                 continue
             if old_scope:
-                ls.store.remove_file(uri)
+                self._remove_open_file(uri, removed)
             if scope_id:
                 ls.store.add_file(
                     scope_id,
                     uri,
                     files[uri],
-                    lambda: self._new_context(scope_id, uri),
+                    partial(self._new_context, scope_id, uri),
                 )
 
     def _new_context(self, scope_id: str, uri: str) -> ParseContext:
@@ -294,16 +298,13 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     # Parse + publish
     # ------------------------------------------------------------------
 
-    def validate(self) -> None:
-        """Run per-scope TRLC parse and publish diagnostics.
-
-        Iterates all active contexts (one per scope) and validates each
-        independently. Scopes are created on-demand by did_open and destroyed
-        when all files in the scope close.
-        """
+    def validate(self, removed: set[str] | None = None) -> None:
+        """Parse active scopes, then reconcile diagnostics for removed inputs."""
         contexts_to_validate = self._ls.store.snapshot_contexts()
+        removed = removed or set()
         if not contexts_to_validate:
-            # No active contexts — nothing to parse
+            self._dirty_uris.clear()
+            self._publish_removed_diagnostics(removed)
             return
 
         # Drop signatures for scopes that no longer exist, so a scope_id that
@@ -325,7 +326,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
 
         for scope_id, context in contexts_to_validate.items():
             try:
-                self._validate_scope(scope_id, context, dirty_uris)
+                self._validate_scope(scope_id, context, dirty_uris, removed)
             except Exception:  # pylint: disable=broad-exception-caught
                 # Isolate scopes: a parse failure in one scope must not abort
                 # the whole cycle or starve other scopes of diagnostics.
@@ -333,11 +334,33 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                     "Failed to validate scope %s; skipping", scope_id
                 )
 
+        self._publish_removed_diagnostics(removed)
         self._ls.window_log_message(
             LogMessageParams(
                 type=MessageType.Log, message="TRLC: Diagnostics published"
             )
         )
+
+    def _publish_removed_diagnostics(self, removed: set[str]) -> None:
+        if not removed:
+            return
+        ls = self._ls
+        retained = {}
+        for context in ls.store.snapshot_contexts().values():
+            for uri, diagnostics in context.snapshot().diagnostics.items():
+                if uri in removed:
+                    retained.setdefault(uri, diagnostics)
+        for uri in removed:
+            # A file can disappear from one target but stay in another.
+            # Prefer its own open scope's diagnostics if still available.
+            owner = ls.store.get_context_for_uri(uri)
+            diagnostics = owner.snapshot().diagnostics if owner else {}
+            ls.text_document_publish_diagnostics(
+                PublishDiagnosticsParams(
+                    uri=uri,
+                    diagnostics=diagnostics.get(uri, retained.get(uri, [])),
+                )
+            )
 
     def _create_vsm(self, sample_uri: str):
         """Create a fresh (message handler, VSM, config) triple for
@@ -388,7 +411,11 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     # it risks the ordering the comments below call out as load-bearing.
     # pylint: disable-next=too-many-locals
     def _validate_scope(
-        self, scope_id: str, context: ParseContext, dirty_uris: set
+        self,
+        scope_id: str,
+        context: ParseContext,
+        dirty_uris: set,
+        removed: set[str],
     ) -> None:
         """Validate a single scope and publish its diagnostics."""
         ls = self._ls
@@ -456,13 +483,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         # retries next cycle instead of being wrongly treated as up-to-date.
         self._scope_signatures[scope_id] = signature
 
-        # URIs that had diagnostics last cycle but are no longer produced
-        # this cycle (file removed/renamed within a scope that otherwise
-        # persists) — clear them so the editor doesn't keep stale squiggles.
-        for uri in set(prev_diagnostic_state) - set(new_diagnostic_state):
-            ls.text_document_publish_diagnostics(
-                PublishDiagnosticsParams(uri=uri, diagnostics=[])
-            )
+        removed.update(
+            prev_diagnostic_state.keys() - new_diagnostic_state.keys()
+        )
 
         # Publish every currently-known URI (not just scope_parsed_uris —
         # vmh.diagnostics can carry entries for files that error out before

@@ -40,6 +40,7 @@ from lsprotocol.types import (
 )
 
 from .bazel import (
+    BazelTargetManager,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
     resolve_bazel_manager,
@@ -407,6 +408,7 @@ class BazelScopeStrategy:
         ls: "TrlcLanguageServer", scope_id: str, reason: Optional[str]
     ) -> None:
         if ls.bazel_cache.update_scope_warning(scope_id, reason) and reason:
+            LOGGER.warning("Bazel scope %s: %s", scope_id, reason)
             ls.window_show_message(
                 ShowMessageParams(
                     type=MessageType.Warning, message=f"TRLC: {reason}"
@@ -421,6 +423,42 @@ class BazelScopeStrategy:
             ls, scope_id, f"{reason}; this scope will not be parsed."
         )
         raise BazelUnavailable(reason)
+
+    def _target_files(
+        self,
+        manager: BazelTargetManager,
+        ls: "TrlcLanguageServer",
+        scope_id: str,
+    ) -> list[str]:
+        warning = manager.discovery_warning
+        target_label = self._target_label_from_scope_id(scope_id)
+        if not target_label:
+            reason = (
+                "File is not part of any Bazel TRLC target; add it to a "
+                "target's srcs (directly or transitively), or switch "
+                "parseMode for this folder"
+                if manager.targets
+                else "No TRLC targets found in Bazel query"
+            )
+            self._warn_and_skip(ls, scope_id, warning or reason)
+
+        try:
+            closure = manager.files_for_target(target_label)
+        except BazelUnavailable as error:
+            self._report_warning(
+                ls, scope_id, f"{error}; skipping this parse."
+            )
+            raise
+        warnings = dict.fromkeys(filter(None, (warning, closure.warning)))
+        warning = "\n".join(warnings) or None
+        if not closure.files:
+            self._warn_and_skip(
+                ls,
+                scope_id,
+                warning or f"No files found for Bazel target {target_label}",
+            )
+        self._report_warning(ls, scope_id, warning)
+        return closure.files
 
     # Matches ScopeStrategy's Protocol signature.
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -455,38 +493,10 @@ class BazelScopeStrategy:
                     "directory-mode parsing"
                 )
 
-            targets = manager.build_targets()
-            warning = manager.discovery_warning
-            target_label = self._target_label_from_scope_id(scope_id)
-            if not target_label:
-                reason = (
-                    "File is not part of any Bazel TRLC target; add it to a "
-                    "target's srcs (directly or transitively), or switch "
-                    "parseMode for this folder"
-                    if targets
-                    else "No TRLC targets found in Bazel query"
-                )
-                self._warn_and_skip(ls, scope_id, warning or reason)
-
-            try:
-                closure = manager.files_for_target(target_label)
-            except BazelUnavailable as error:
-                self._report_warning(
-                    ls, scope_id, f"{error}; this scope will not be parsed."
-                )
-                raise
-            warnings = dict.fromkeys(filter(None, (warning, closure.warning)))
-            warning = "\n".join(warnings) or None
-            if not closure.files:
-                self._warn_and_skip(
-                    ls,
-                    scope_id,
-                    warning or f"No files found for Bazel target {target_label}",
-                )
-            self._report_warning(ls, scope_id, warning)
+            files = self._target_files(manager, ls, scope_id)
 
         open_by_path = _open_buffers_by_path(ls)
-        for src_path in closure.files:
+        for src_path in files:
             self._register_source(src_path, vsm, open_by_path)
         return None
 

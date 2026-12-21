@@ -301,6 +301,43 @@ class TestBazelModeSuccess:
         finally:
             await client.shutdown_session()
 
+    async def test_rule_class_change_parses_open_document(
+        self, bazel_workspace
+    ):
+        client = await _start_client(bazel_workspace)
+        try:
+            uri = _make_uri(bazel_workspace / "pkg" / "example.trlc")
+            config = _bazel_config()
+            config["bazel"]["ruleClasses"] = ["_trlc_specification"]
+            client.set_configuration(
+                config,
+                section="trlcServer",
+                scope_uri=bazel_workspace.as_uri(),
+            )
+            open_document(client, uri, BAZEL_INVALID_TRLC)
+            msg = await wait_for_message(client)
+            assert "not part of any Bazel TRLC target" in msg.message
+            assert uri not in client.diagnostics
+
+            config["bazel"]["ruleClasses"].append("feature_requirements")
+            client.set_configuration(
+                config,
+                section="trlcServer",
+                scope_uri=bazel_workspace.as_uri(),
+            )
+            client.workspace_did_change_configuration(
+                types.DidChangeConfigurationParams(settings=None)
+            )
+            diags = await wait_for_diagnostics(client, uri)
+            assert any(
+                d.severity == types.DiagnosticSeverity.Error for d in diags
+            )
+        except TimeoutError:
+            _dump_server_log()
+            raise
+        finally:
+            await client.shutdown_session()
+
 
 # pylint: disable-next=too-few-public-methods  # single scenario; kept as its own class for grouping alongside TestBazelModeSuccess
 class TestBazelModeQueryFailure:
@@ -312,11 +349,9 @@ class TestBazelModeQueryFailure:
         case gets a quiet directory-mode fallback instead, covered at the
         unit level in test_scope_strategies.py/test_bazel.py), the
         workspace is genuinely broken: BazelScopeStrategy.scope_id()
-        resolves to no scope at all (not a directory-scoped fallback), so
-        did_open never creates a ParseContext for the file and it's never
-        parsed — see docs/ARCHITECTURE.md's "Resolution outcomes" table,
-        row "Unavailable — no scope". The one user-visible signal is a
-        single Error popup naming the failure."""
+        resolves to no scope at all (not a directory-scoped fallback).
+        The worker leaves the file unbound and reports the reason as an error.
+        """
         # Given: a Bazel workspace whose bazel query always fails
         client = await _start_client(failing_bazel_workspace)
         try:

@@ -109,12 +109,17 @@ class TestResolveBazelManager:
         first = ServerConfig()
         second = replace(first, **{setting: value})
         with patch(
-            "server.bazel.build_target_manager", side_effect=[object(), object()]
+            "server.bazel.build_target_manager",
+            side_effect=[object(), object()],
         ) as build:
             one = resolve_bazel_manager(ls, str(tmp_path / "one"), first)
             two = resolve_bazel_manager(ls, str(tmp_path / "two"), second)
-            assert resolve_bazel_manager(ls, str(tmp_path / "one"), first) is one
-            assert resolve_bazel_manager(ls, str(tmp_path / "two"), second) is two
+            assert (
+                resolve_bazel_manager(ls, str(tmp_path / "one"), first) is one
+            )
+            assert (
+                resolve_bazel_manager(ls, str(tmp_path / "two"), second) is two
+            )
         assert one is not two
         assert build.call_count == 2
 
@@ -174,9 +179,7 @@ class TestIsBazelErrorRetryable:
             BazelQueryError("Bazel executable not found")
         )
 
-    def test_server_lock_returncode_is_retryable(self):
-        """Bazel's exit code 32 (another command holds the server lock)
-        is transient."""
+    def test_external_environment_failure_is_retryable(self):
         assert _is_bazel_error_retryable(
             BazelQueryError("Bazel command failed", returncode=32)
         )
@@ -193,7 +196,9 @@ class TestIsBazelErrorRetryable:
 
 
 @pytest.mark.parametrize("query_kind", ["discovery", "deps"])
-def test_timeouts_retry_at_exponential_intervals_and_recover(tmp_path, query_kind):
+def test_timeouts_retry_at_exponential_intervals_and_recover(
+    tmp_path, query_kind
+):
     now = 0.0
     (tmp_path / "MODULE.bazel").touch()
     client = BazelClient(str(tmp_path))
@@ -220,14 +225,23 @@ def test_timeouts_retry_at_exponential_intervals_and_recover(tmp_path, query_kin
             client,
             "_run_bazel_query_xml",
             side_effect=[
-                *(BazelTimeoutError("Bazel command timed out") for _ in range(4)),
+                *(
+                    BazelTimeoutError("Bazel command timed out")
+                    for _ in range(4)
+                ),
                 BazelQueryResult(xml),
             ],
         ) as query,
     ):
         for now, expected_calls in (
-            (0, 1), (0.9, 1), (1, 2), (2.9, 2),
-            (3, 3), (6.9, 3), (7, 4), (14.9, 4),
+            (0, 1),
+            (0.9, 1),
+            (1, 2),
+            (2.9, 2),
+            (3, 3),
+            (6.9, 3),
+            (7, 4),
+            (14.9, 4),
         ):
             with pytest.raises(BazelTimeoutError):
                 load()
@@ -240,6 +254,7 @@ def test_timeouts_retry_at_exponential_intervals_and_recover(tmp_path, query_kin
         first = load()
         assert load() == first
         assert query.call_count == 5
+
 
 class TestCollectFilesForTarget:
     """`BazelTargetManager._collect_files_for_target` — recursive DFS,
@@ -529,7 +544,7 @@ class TestBuildContextsAndInvalidate:
         # Then: both the target and file-alias caches are cleared
         assert not manager.targets
         assert not manager.file_to_targets
-        assert not client._targets_cache
+        assert client._discovery is None
 
 
 class TestParseXmlSourceFiles:
@@ -596,6 +611,15 @@ class TestParseXmlSourceFiles:
         assert not closure.files
         assert "error loading package" in closure.warning
 
+    @pytest.mark.parametrize("xml", ["", "<query/>"])
+    def test_reports_missing_label_after_long_partial_error(self, xml):
+        result = BazelQueryResult(
+            xml,
+            f"ERROR: {'x' * 600}\nERROR: Skipping '//pkg:a': no such target",
+        )
+        with pytest.raises(BazelTargetNotFoundError, match="no longer exists"):
+            _parse_xml_closure(result, "//pkg:a")
+
 
 class TestGetFilesForContextClosure:
     """`BazelTargetManager.files_for_target` — the new lazy,
@@ -625,7 +649,9 @@ class TestGetFilesForContextClosure:
             "_run_bazel_query_xml",
             return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
-            files = manager.files_for_target("//pkg:feature_requirements").files
+            files = manager.files_for_target(
+                "//pkg:feature_requirements"
+            ).files
 
         mock_query.assert_called_once_with(
             'deps("//pkg:feature_requirements")'

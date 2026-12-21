@@ -195,6 +195,49 @@ class TestDrainAndValidate:
         # Then: the Bazel cache is cleared
         ls_stub.bazel_cache.clear.assert_called_once()
 
+    def test_rebind_keeps_diagnostics_still_owned_by_another_scope(
+        self, engine, ls_stub
+    ):
+        ls_stub.fh = File_Handler()
+        ls_stub.get_config_for_uri.return_value = ServerConfig(
+            parse_mode=ParseMode.BAZEL
+        )
+        shared = "file:///workspace/shared.rsl"
+        orphan = "file:///workspace/gone.trlc"
+        staying = "file:///workspace/stays.trlc"
+        pos = Position(line=0, character=0)
+        diag = Diagnostic(
+            range=Range(start=pos, end=pos), message="shared error"
+        )
+
+        def add_scope(uri, scope, diagnostics):
+            ls_stub.fh.update_files(uri, "package Example")
+            ls_stub.store.add_file(
+                scope,
+                uri,
+                "package Example",
+                lambda: ParseContext(
+                    scope_id=scope,
+                    result=ParseResult(
+                        vsm=MagicMock(), diagnostics=diagnostics
+                    ),
+                ),
+            )
+
+        add_scope(orphan, "//:gone", {orphan: [diag], shared: []})
+        add_scope(staying, "//:stays", {shared: [diag]})
+        ls_stub.uri_to_scope_id.side_effect = {staying: "//:stays"}.get
+
+        engine.queue_event("reparse")
+        with patch.object(engine, "_validate_scope"):
+            engine._drain_and_validate()
+
+        assert ls_stub.store.get_context("//:gone") is None
+        assert {
+            call.args[0].uri: call.args[0].diagnostics
+            for call in ls_stub.text_document_publish_diagnostics.call_args_list
+        } == {orphan: [], shared: [diag]}
+
     def test_reparse_files_calls_neither_update_nor_delete(
         self, engine, ls_stub
     ):
@@ -308,7 +351,7 @@ class TestDebounce:
         engine = ParseEngine(ls_stub, sleep_fn=fake_sleep)
         validated = threading.Event()
         with patch.object(
-            engine, "validate", side_effect=validated.set
+            engine, "validate", side_effect=lambda _: validated.set()
         ) as mock_validate:
             engine.start()
             try:
@@ -347,7 +390,7 @@ class TestDebounce:
         calls = []
         call_event = threading.Event()
 
-        def _record():
+        def _record(_removed):
             calls.append(1)
             call_event.set()
 
@@ -487,6 +530,7 @@ class TestValidateEmptyWorkspace:
         ls_stub.text_document_publish_diagnostics.assert_not_called()
         ls_stub.window_log_message.assert_not_called()
         assert engine._scope_signatures == {}
+
 
 # ---------------------------------------------------------------------------
 # validate — per-scope diagnostic publish cycle
@@ -713,7 +757,7 @@ class TestValidateScopeIsolation:
 
         calls = []
 
-        def fake_validate_scope(scope_id, _context, _dirty_uris):
+        def fake_validate_scope(scope_id, _context, _dirty_uris, _removed):
             calls.append(scope_id)
             if scope_id == "scope-a":
                 raise RuntimeError("boom")

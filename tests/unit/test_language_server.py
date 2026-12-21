@@ -122,7 +122,9 @@ class TestResolveBazelTarget:
         (nested / "MODULE.bazel").touch()
         server = self._server_stub()
         server.workspace.folders = {tmp_path.as_uri(): "outer"}
-        manager = SimpleNamespace(targets_for_file=lambda _: ["//:requirements"])
+        manager = SimpleNamespace(
+            targets_for_file=lambda _: ["//:requirements"]
+        )
         with patch(
             "server.bazel.build_target_manager", return_value=manager
         ) as build:

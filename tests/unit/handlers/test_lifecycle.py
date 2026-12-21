@@ -522,7 +522,9 @@ def test_rule_class_change_rebinds_previously_unowned_file(
     folder_uri, uri = bazel_document
 
     def build(_root, config):
-        labels = ["//:owner"] if "custom_trlc" in config.bazel_rule_classes else []
+        labels = (
+            ["//:owner"] if "custom_trlc" in config.bazel_rule_classes else []
+        )
         return SimpleNamespace(targets_for_file=lambda _: labels)
 
     with patch(

@@ -276,22 +276,16 @@ def on_watched_files_change(ls, params: DidChangeWatchedFilesParams):
 async def on_config_change(ls, _: DidChangeConfigurationParams):
     """Configuration did change notification — refresh all folder configs."""
     try:
-        items = [
-            ConfigurationItem(
-                scope_uri="",
-                section=ls.CONFIGURATION_SECTION,
-            )
-        ]
-        for folder_uri in ls.workspace.folders.keys():
-            items.append(
-                ConfigurationItem(
-                    scope_uri=folder_uri,
-                    section=ls.CONFIGURATION_SECTION,
-                )
-            )
-
+        folder_uris = tuple(ls.workspace.folders)
         configs = await ls.workspace_configuration_async(
-            ConfigurationParams(items=items)
+            ConfigurationParams(
+                items=[
+                    ConfigurationItem(
+                        scope_uri=uri, section=ls.CONFIGURATION_SECTION
+                    )
+                    for uri in ("", *folder_uris)
+                ]
+            )
         )
         # A per-item response of None/{} is valid LSP (client has no
         # override for this section) and means "keep current config",
@@ -299,9 +293,9 @@ async def on_config_change(ls, _: DidChangeConfigurationParams):
         if configs and configs[0]:
             _apply_config_and_warn(ls, configs[0])
 
-        for i, folder_uri in enumerate(ls.workspace.folders.keys(), 1):
-            if i < len(configs) and configs[i]:
-                _apply_config_and_warn(ls, configs[i], folder_uri)
+        for folder_uri, config in zip(folder_uris, configs[1:]):
+            if config and folder_uri in ls.workspace.folders:
+                _apply_config_and_warn(ls, config, folder_uri)
 
         ls.queue_event("reparse")
     except Exception:  # pylint: disable=broad-exception-caught  # pygls workspace_configuration may raise any exception

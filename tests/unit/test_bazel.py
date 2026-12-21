@@ -270,7 +270,9 @@ class TestRunBazel:
         assert exc_info.value.returncode == 1
         assert exc_info.value.stderr == "boom"
 
-    def test_partial_success_preserves_xml_and_the_error_excerpt(self, tmp_path):
+    def test_partial_success_preserves_xml_and_the_error_excerpt(
+        self, tmp_path
+    ):
         client = self._client(tmp_path)
         result = MagicMock(
             returncode=3,
@@ -377,10 +379,13 @@ class TestBazelManagerCache:
             raise BazelQueryError("Bazel command failed", returncode=1)
 
         # When: get_or_build is retried against the same workspace
-        with pytest.raises(BazelQueryError):
+        with pytest.raises(BazelQueryError) as original:
             cache.get_or_build("/ws", failing_factory)
-        with pytest.raises(BazelQueryError):
+        with pytest.raises(BazelQueryError) as cached:
             cache.get_or_build("/ws", failing_factory)
+        assert original.value is not cached.value
+        assert cached.value.returncode == original.value.returncode
+        assert str(cached.value) == str(original.value)
         # Then: the error is re-raised from cache, factory not re-run
         assert len(calls) == 1  # negative-cached, not re-run
 

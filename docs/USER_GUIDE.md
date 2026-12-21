@@ -207,8 +207,8 @@ Available via `F1` / Command Palette:
   separately from a target with no TRLC inputs. Fix the Bazel error or target
   and run **TRLC: Parse All** if discovery hasn't refreshed.
 - **Bazel query failed**: check the executable setting and Bazel's error.
-  Timeouts and Bazel server-lock conflicts retry on later parse activity,
-  with delays that increase up to one minute. Other failures wait for a
+  Timeouts and Bazel environment failures (exit code 32) retry on later parse
+  activity, with delays that increase up to one minute. Other failures wait for a
   discovery refresh. An unchanged warning isn't repeated on every edit.
 - **Need more detail on a parsing/scope problem**: raise `Trlc Server: Log
   Level` to `debug` and check the "[pygls] TrlcLanguageServer" output

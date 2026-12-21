@@ -33,9 +33,20 @@ import sys
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Hashable
+from copy import copy
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import TYPE_CHECKING, Callable, Dict, Hashable, List, Optional, Set
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Dict,
+    List,
+    NoReturn,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from lsprotocol.types import MessageType, ShowMessageParams
 
@@ -61,14 +72,7 @@ class BazelWorkspaceNotFoundError(BazelUnavailable):
 
 
 class BazelQueryError(BazelUnavailable):
-    """A ``bazel query`` invocation failed (as opposed to succeeding with an
-    empty result).
-
-    Carries the failing command, the process return code (``None`` when the
-    process could not be run at all) and a trimmed stderr excerpt, so callers
-    can log an actionable message instead of guessing why the query produced
-    nothing.
-    """
+    """A failed query, including the command, exit code and stderr excerpt."""
 
     def __init__(
         self,
@@ -101,6 +105,8 @@ class BazelTimeoutError(BazelQueryError):
 
 @dataclass(frozen=True)
 class _QueryFailure:
+    """A cached failure detached from the query's original traceback."""
+
     error: BaseException
     retry_at: float
     retry_delay: float
@@ -109,18 +115,28 @@ class _QueryFailure:
     def capture(
         cls, error: BaseException, previous: Optional["_QueryFailure"]
     ) -> "_QueryFailure":
+        """Save the failure and calculate its next eligible retry time."""
+        saved = copy(error)
+        saved.args = error.args  # Custom constructors may format their args.
         if not _is_bazel_error_retryable(error):
-            return cls(error, float("inf"), 0)
+            return cls(saved, float("inf"), 0)
         delay = min(60, previous.retry_delay * 2) if previous else 1
-        return cls(error, monotonic() + delay, delay)
+        return cls(saved, monotonic() + delay, delay)
 
     def can_retry(self) -> bool:
+        """Return whether the backoff deadline has elapsed."""
         return monotonic() >= self.retry_at
+
+    def reraise(self) -> NoReturn:
+        """Raise a new instance so readers don't mutate the cached exception."""
+        error = copy(self.error)
+        error.args = self.error.args
+        raise error
 
 
 @dataclass(frozen=True)
 class BazelQueryResult:
-    """Bazel XML and the error excerpt, if only partial results are usable."""
+    """Bazel XML and the error text, if only partial results are usable."""
 
     xml: str
     partial_error: Optional[str] = None
@@ -132,7 +148,7 @@ class BazelQueryResult:
             return None
         return (
             f"Bazel query returned partial results (exit code 3): "
-            f"{self.partial_error}"
+            f"{self.partial_error[:500]}"
         )
 
 
@@ -199,8 +215,9 @@ class BazelClient:
         self.rule_classes = rule_classes or list(DEFAULT_TRLC_RULE_CLASSES)
         self.use_shared_server = use_shared_server
         self.query_timeout_seconds = query_timeout_seconds
-        self._targets_cache: Optional[List[BazelTarget]] = None
-        self.discovery_warning: Optional[str] = None
+        self._discovery: Optional[Tuple[List[BazelTarget], Optional[str]]] = (
+            None
+        )
         self._query_lock = threading.Lock()
 
     @property
@@ -290,8 +307,8 @@ class BazelClient:
     def find_trlc_targets(self) -> List[BazelTarget]:
         """Return all TRLC Bazel targets; cached after first call."""
         with self._query_lock:
-            if self._targets_cache is not None:
-                return list(self._targets_cache)
+            if self._discovery is not None:
+                return list(self._discovery[0])
 
             rule_pattern = "|".join(sorted(self.rule_classes))
             # Raises BazelQueryError on failure; an empty (but successful)
@@ -304,31 +321,25 @@ class BazelClient:
                 if result.xml
                 else []
             )
-            self._targets_cache = targets
-            self.discovery_warning = result.warning
-
-            LOGGER.info("Found %d TRLC targets in workspace", len(targets))
+            self._discovery = (targets, result.warning)
+            LOGGER.info(
+                "Bazel discovery returned %d TRLC targets", len(targets)
+            )
             return list(targets)
+
+    @property
+    def discovery_warning(self) -> Optional[str]:
+        """Warning from the cached discovery, if it was partial."""
+        with self._query_lock:
+            return self._discovery[1] if self._discovery is not None else None
 
     def clear_cache(self):
         """Discard cached target list so next call re-queries."""
         with self._query_lock:
-            self._targets_cache = None
-            self.discovery_warning = None
+            self._discovery = None
 
     def run_deps_query_xml(self, label: str) -> BazelQueryResult:
-        """Run ``bazel query 'deps("<label>")'`` and return its result.
-
-        Unlike :meth:`find_trlc_targets`'s ``kind(pattern, //...)`` query
-        (scoped to the main repo's own package tree under Bzlmod), ``deps()``
-        walks actual dependency edges (any ``attr.label``/``attr.label_list``,
-        including a private ``spec`` attribute) and is not scoped to ``//...``
-        at all — so it correctly crosses into an external module (e.g. a
-        ``spec`` target under ``@score_tooling//...``) that the blanket query
-        can never see. Not cached here; the one caller
-        (:meth:`~BazelTargetManager.files_for_target`) already memoizes
-        per label.
-        """
+        """Query a target's dependencies, including external repositories."""
         return self._run_bazel_query_xml(f'deps("{label}")')
 
     def _run_bazel_query_xml(self, query: str) -> BazelQueryResult:
@@ -392,9 +403,11 @@ class BazelClient:
         if result.returncode == 3:
             stderr = result.stderr.strip()
             errors = [
-                line for line in stderr.splitlines() if line.startswith("ERROR:")
+                line
+                for line in stderr.splitlines()
+                if line.startswith("ERROR:")
             ]
-            partial_error = ("\n".join(errors) or stderr or "no error text")[:500]
+            partial_error = "\n".join(errors) or stderr or "no error text"
         return BazelQueryResult(result.stdout, partial_error)
 
 
@@ -459,7 +472,9 @@ def _parse_xml_targets(
     return targets
 
 
-def _parse_xml_closure(result: BazelQueryResult, label: str) -> BazelTargetClosure:
+def _parse_xml_closure(
+    result: BazelQueryResult, label: str
+) -> BazelTargetClosure:
     """Extract absolute ``.trlc``/``.rsl`` file paths from a ``bazel query
     --output=xml`` result's ``<source-file>`` elements.
 
@@ -468,12 +483,14 @@ def _parse_xml_closure(result: BazelQueryResult, label: str) -> BazelTargetClosu
     (e.g. landing inside ``external/<repo>+/...``) without this extension
     having to reimplement Bazel's external-repo checkout layout itself.
     """
-    if not result.xml and result.warning:
-        return BazelTargetClosure([], result.warning)
-    root = _query_xml_root(result.xml)
+    root = (
+        _query_xml_root(result.xml)
+        if result.xml or result.partial_error is None
+        else None
+    )
 
     paths: List[str] = []
-    for elem in root.findall("source-file"):
+    for elem in root.findall("source-file") if root is not None else ():
         location = elem.get("location", "")
         # location is "<path>:<line>:<col>"; rsplit from the right so a
         # Windows drive-letter colon (C:\...) is never mistaken for the
@@ -482,14 +499,16 @@ def _parse_xml_closure(result: BazelQueryResult, label: str) -> BazelTargetClosu
         if path.endswith((".trlc", ".rsl")):
             paths.append(path)
     if not paths:
+        label_found = root is not None and any(
+            node.get("name") == label for node in root
+        )
         missing = (
             f"Skipping '{label}': no such target",
             f"Skipping '{label}': no such package",
         )
-        label_found = any(node.get("name") == label for node in root)
         if not label_found and (
             result.partial_error is None
-            or any(text in result.partial_error for text in missing)
+            or any(reason in result.partial_error for reason in missing)
         ):
             detail = f"Bazel target no longer exists: {label}"
             if result.warning:
@@ -543,13 +562,7 @@ class BazelTargetManager:
         self._targets: Dict[str, BazelTargetFiles] = {}
         self._file_to_targets: Dict[str, List[str]] = {}
         self._closure_lock = threading.Lock()
-        #: label -> its full transitive parse-relevant file set, resolved
-        #: lazily (one `bazel query deps()` call per label) and memoized by
-        #: files_for_target. Separate from _targets/absolute_srcs,
-        #: which build_targets() computes eagerly for every target purely
-        #: to build the (local-only) file->target reverse mapping below.
-        self._resolved_closures: Dict[str, BazelTargetClosure] = {}
-        self._closure_failures: Dict[str, _QueryFailure] = {}
+        self._closures: Dict[str, BazelTargetClosure | _QueryFailure] = {}
 
     @property
     def discovery_warning(self) -> Optional[str]:
@@ -575,28 +588,8 @@ class BazelTargetManager:
     def build_targets(self) -> List[BazelTarget]:
         """Discover all TRLC Bazel targets and build the file→target map.
 
-        Returns the list of built targets for logging/display.
-
-        Cached after the first successful build (mirrors
-        BazelClient.find_trlc_targets's own "cached after first call"
-        convention) — callers like BazelScopeStrategy.discover() call this
-        on every parse cycle just to get the current target list, and
-        without this the (bazel-subprocess-free, but non-trivial) local
-        file-collection walk and its debug logging would still redundantly
-        re-run every time even though nothing changed. :meth:`invalidate`
-        clears it, same as it already clears find_trlc_targets's cache.
-
-        Not single-flighted here: the *first* build of a fresh manager only
-        ever runs inside :func:`build_target_manager`, called exclusively
-        as the factory passed to :class:`BazelManagerCache.get_or_build`
-        (see docs/ARCHITECTURE.md, Concurrency) — that Event-based
-        single-flight is what serializes concurrent callers across threads;
-        a manager instance isn't reachable by a second caller until it's
-        already built. Every *other* call site (e.g.
-        ``BazelScopeStrategy.discover()``, once per parse cycle) hits the
-        already-populated early-return above. ``_lock`` here only guards the
-        dict read/write against ``targets``/``file_to_targets`` property
-        readers, not against concurrent builders.
+        The cache's single-flight build completes before the manager is
+        shared. This lock protects the indexes, not the initial build.
         """
         with self._lock:
             if self._targets:
@@ -609,10 +602,6 @@ class BazelTargetManager:
         all_targets: Dict[str, BazelTarget] = {
             t.label: t for t in self.bazel_client.find_trlc_targets()
         }
-        if not all_targets:
-            LOGGER.info("No TRLC Bazel targets found in workspace")
-            return []
-
         targets: Dict[str, BazelTargetFiles] = {}
         file_to_targets: Dict[str, List[str]] = {}
 
@@ -662,19 +651,9 @@ class BazelTargetManager:
 
         target = all_targets.get(label)
         if target is None:
-            # Not visible to the workspace-scoped `kind(pattern, //...)`
-            # query that populated all_targets — almost always because
-            # label points into an external repo (e.g. a Bzlmod
-            # `@score_tooling//...` dep/spec), which that query can't see
-            # (see BazelClient.run_deps_query_xml's own docstring). Resolve
-            # it the same way files_for_target() already does for the
-            # target-level lazy closure: a `deps()` query, which *does*
-            # cross repository boundaries. Memoized per label, so this only
-            # costs one extra subprocess per distinct external target
-            # actually referenced, not one per target in the workspace.
-            # Swallow BazelUnavailable the same as a genuinely-unknown
-            # label — this DFS's job is "best-effort file set", not
-            # propagating a query failure out of the middle of a walk.
+            # The workspace-wide query doesn't index external targets.
+            # This ownership index is best effort; scope discovery will
+            # report failures from the owning target's full deps() query.
             try:
                 return self.files_for_target(label).files
             except BazelUnavailable:
@@ -727,42 +706,23 @@ class BazelTargetManager:
         until :meth:`invalidate`.
         """
         with self._closure_lock:
-            cached = self._resolved_closures.get(target_label)
-            if cached is not None:
+            cached = self._closures.get(target_label)
+            if isinstance(cached, BazelTargetClosure):
                 return BazelTargetClosure(list(cached.files), cached.warning)
-            failure = self._closure_failures.get(target_label)
-            if failure is not None and not failure.can_retry():
-                raise failure.error
+            if cached is not None and not cached.can_retry():
+                cached.reraise()
             try:
                 closure = self._resolve_target_closure(target_label)
             except BazelUnavailable as error:
-                self._closure_failures[target_label] = _QueryFailure.capture(
-                    error, failure
+                self._closures[target_label] = _QueryFailure.capture(
+                    error, cached
                 )
                 raise
-            self._closure_failures.pop(target_label, None)
-            self._resolved_closures[target_label] = closure
+            self._closures[target_label] = closure
             return BazelTargetClosure(list(closure.files), closure.warning)
 
     def _resolve_target_closure(self, label: str) -> BazelTargetClosure:
-        """Full parse-relevant file set for *label* via Bazel's own
-        dependency-graph traversal (`bazel query deps()`), rather than the
-        manual `specs`/`deps` recursion `_collect_files_for_target` does for
-        the (deliberately local-only) file->target reverse mapping.
-
-        `deps()` walks actual dependency edges (any `attr.label`/
-        `attr.label_list`, including a private `spec` attribute) and, unlike
-        the blanket `kind(pattern, //...)` query, isn't scoped to the main
-        repo under Bzlmod — so it also resolves a `spec`/`deps` label
-        pointing into an external module. Lets `BazelQueryError` propagate
-        uncaught: it's a `BazelUnavailable` subclass, and the caller
-        (`BazelScopeStrategy.discover`, via `ParseEngine._build_vsm`)
-        skips this scope's cycle rather than falling back to a different
-        parse mode — see docs/ARCHITECTURE.md's Bazel section. Not routed
-        through `resolve_bazel_manager`'s popup/dedup: this failure is
-        specific to one already-resolved target's deps query, not the
-        workspace-level "Bazel unusable" conditions that function covers.
-        """
+        """Resolve parse inputs using Bazel's full dependency graph."""
         return _parse_xml_closure(
             self.bazel_client.run_deps_query_xml(label), label
         )
@@ -774,8 +734,7 @@ class BazelTargetManager:
             self._targets = {}
             self._file_to_targets = {}
         with self._closure_lock:
-            self._resolved_closures = {}
-            self._closure_failures = {}
+            self._closures.clear()
         LOGGER.info("TRLC target cache invalidated")
 
 
@@ -818,17 +777,9 @@ def resolve_bazel_manager(
     (usable or broken) is resolved and cached exactly once, and both
     callers agree on when it's usable.
 
-    Shows exactly one ``MessageType.Error`` popup per distinct failure per
-    *folder_path* (via ``BazelManagerCache.consume_error_for_warning``) —
-    not one per parse cycle — then re-raises so the caller decides what
-    "unavailable" means for its own scope handling (no scope vs. keep the
-    last published parse). The one exception is
-    :class:`BazelWorkspaceNotFoundError`: a workspace can legitimately mix
-    Bazel and non-Bazel folders (see docs/ARCHITECTURE.md's Bazel section),
-    so "no WORKSPACE/MODULE.bazel here" is an expected, quiet outcome for a
-    plain folder, not an error — it's re-raised with no popup, and callers
-    (``BazelScopeStrategy.discover``/``scope_id``) degrade to directory-mode
-    parsing instead of leaving the file with no scope at all.
+    Report a changed failure reason for the effective cache key, then
+    re-raise. A missing workspace marker is normal in a mixed workspace
+    and is re-raised without a popup so callers can use directory mode.
     """
     # find_bazel_workspace is a filesystem walk (no subprocess), but it's
     # still wrapped: a raise here (permissions, etc.) must go through the
@@ -884,7 +835,7 @@ def resolve_bazel_manager(
                 "Bazel unavailable for %s: %s", folder_path, fresh_error
             )
             action = (
-                "Bazel parsing will retry after a delay."
+                "Bazel parsing can retry on the next parse after a delay."
                 if _is_bazel_error_retryable(fresh_error)
                 else "Bazel parsing unavailable for this workspace until fixed "
                 "and reparsed."
@@ -899,7 +850,7 @@ def resolve_bazel_manager(
 
 
 def _is_bazel_error_retryable(error: BaseException) -> bool:
-    """Retry subprocess deadlines and Bazel's server-lock exit code."""
+    """Retry subprocess deadlines and Bazel external-environment failures."""
     return isinstance(error, BazelTimeoutError) or (
         isinstance(error, BazelQueryError) and error.returncode == 32
     )
@@ -922,22 +873,8 @@ class _CacheEntry:
 
 
 class BazelManagerCache:
-    """Per-Bazel-workspace :class:`BazelTargetManager` cache with
-    build-once semantics.
+    """Single-flight manager cache keyed by root and discovery settings."""
 
-    The internal lock is only ever held for dict operations — never while
-    the factory (which runs a ``bazel query`` subprocess, up to
-    ``bazel_query_timeout_seconds``) is executing. Exactly one caller
-    becomes the builder; concurrent callers for the same workspace block on
-    an Event until the build finishes.
-
-    Failures are cached until graph refresh. Transient errors also allow
-    retry on demand after an exponentially increasing delay.
-    """
-
-    #: Fallback waiter timeout when the caller doesn't pass *wait_seconds*
-    #: (kept above BazelClient.DEFAULT_QUERY_TIMEOUT_SECONDS for the same
-    #: reason — see get_or_build).
     _DEFAULT_BUILD_WAIT_SECONDS = (
         BazelClient.DEFAULT_QUERY_TIMEOUT_SECONDS + 10
     )
@@ -948,7 +885,9 @@ class BazelManagerCache:
         self._reported_errors: Dict[Hashable, str] = {}
         self._scope_warnings: Dict[str, str] = {}
 
-    def update_scope_warning(self, scope_id: str, reason: Optional[str]) -> bool:
+    def update_scope_warning(
+        self, scope_id: str, reason: Optional[str]
+    ) -> bool:
         """Return true only when a scope enters a different warning state."""
         with self._lock:
             if reason is None:
@@ -975,7 +914,9 @@ class BazelManagerCache:
         """
         with self._lock:
             entry = self._entries.get(cache_key)
-            previous = entry.failure if entry and entry.ready.is_set() else None
+            previous = (
+                entry.failure if entry and entry.ready.is_set() else None
+            )
             is_builder = entry is None or (
                 previous is not None and previous.can_retry()
             )
@@ -1001,24 +942,16 @@ class BazelManagerCache:
             else self._DEFAULT_BUILD_WAIT_SECONDS
         ):
             raise BazelQueryError(
-                "Timed out waiting for the Bazel manager build of "
-                f"{cache_key}"
+                f"Timed out waiting for the Bazel manager build of {cache_key}"
             )
         if entry.failure is not None:
-            raise entry.failure.error
+            entry.failure.reraise()
         return entry.manager
 
     def consume_error_for_warning(
         self, cache_key: Hashable
     ) -> Optional[BaseException]:
-        """Return *cache_key*'s cached error the first time it's observed,
-        ``None`` on every later call (or if there is no cached error yet).
-
-        Lets any number of concurrent callers all hit the same failed
-        entry — as ``discover()`` does every parse cycle — while exactly
-        one of them shows a popup for it. Uses the same lock as every
-        other dict access on this class; never held while a factory runs.
-        """
+        """Return the cached error if its reason differs from the last report."""
         with self._lock:
             entry = self._entries.get(cache_key)
             if entry is None or entry.failure is None:
@@ -1031,18 +964,10 @@ class BazelManagerCache:
             return error
 
     def clear(self, *, reset_scope_warnings: bool = False) -> None:
-        """Drop cached managers (including negative-cached failures) so the
-        next parse re-queries Bazel.
+        """Invalidate discovery; only Parse All resets the warning history.
 
-        An entry whose build already finished is dropped immediately. An
-        entry still *in flight* is left in place instead — removing it here
-        would let the very next caller become a second builder for the same
-        workspace, running a second concurrent ``bazel query`` alongside the
-        one already running. It's marked stale instead: the in-flight
-        builder itself evicts it (see :meth:`get_or_build`) the moment it
-        finishes, so the *next* caller after that gets a properly fresh
-        rebuild — reflecting whatever triggered this clear — rather than
-        either a duplicate query or a silently-outdated cached result.
+        A build in flight evicts itself when done so a new caller cannot
+        launch a duplicate query while the old one is still running.
         """
         with self._lock:
             still_building = {}

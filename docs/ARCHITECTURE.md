@@ -475,7 +475,7 @@ manager also caches dependency queries by target label. The worker clears
 discovery on build-graph, settings, or workspace folder changes and
 **TRLC: Parse All**, then re-derives scope IDs for open files before parsing.
 
-Only subprocess timeouts and Bazel server-lock errors (exit 32) are retried.
+Only subprocess timeouts and Bazel environment failures (exit 32) are retried.
 Discovery and per-label `deps()` failures have independent backoff; a later
 parse cycle can retry after 1, 2, 4, … seconds, capped at 60. Other failures
 remain cached until discovery is refreshed.
@@ -670,10 +670,9 @@ One parse cycle:
 
 4. parse_engine._validate_scope()
    ├─ context.result = ParseResult(vsm, diagnostics)  ← ONE atomic swap
-   ├─ Compute diagnostic diff against the previous context.snapshot().diagnostics
-   │  (clear URIs that disappeared; republish URIs whose diagnostics changed or
-   │   that were just edited)
-   └─ Publish per-scope: ls.text_document_publish_diagnostics(...)
+   ├─ Publish diagnostics that changed or belong to just-edited URIs
+   └─ After all scopes are validated, reconcile removed URIs: keep diagnostics
+      from a remaining scope, or clear them when no scope still parses the file
 ```
 
 ### Key design points

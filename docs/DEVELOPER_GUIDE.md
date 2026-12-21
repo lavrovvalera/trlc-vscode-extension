@@ -217,8 +217,8 @@ stale after an edit that *should* have changed them, check:
   stale `bazel query` result? The parse worker clears discovery before
   resolving open files again on configuration, workspace folder, or Bazel
   graph changes, and on **TRLC: Parse All**. Check the server log for the
-  original query failure or partial-result warning. A timeout or server-lock
-  failure retries only on a parse cycle after its backoff deadline.
+  original query failure or partial-result warning. A timeout or Bazel exit
+  status 32 retries only on a parse cycle after its backoff deadline.
 
 ### Manually verify per-scope isolation
 
