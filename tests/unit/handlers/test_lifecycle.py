@@ -36,8 +36,9 @@ lightweight stub of everything else (no live pygls transport needed).
 
 import asyncio
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from lsprotocol.types import (
@@ -56,10 +57,12 @@ from lsprotocol.types import (
     TextDocumentItem,
 )
 
+from server.bazel import BazelManagerCache
 from server.context_store import ContextStore
 from server.file_handler import File_Handler
 from server.handlers import lifecycle as lifecycle_mod
 from server.language_server import TrlcLanguageServer
+from server.parse_engine import ParseEngine
 from server.server_config import ParseMode, ServerConfig
 from server.token_utils import folder_for_uri
 
@@ -71,12 +74,14 @@ FOLDER_URI = "file:///workspace"
 def _make_workspace(sources: Optional[Dict[str, str]] = None):
     ws = MagicMock()
     ws.folders = {FOLDER_URI: "workspace"}
-    sources = dict(sources or {})
+    documents = {}
 
     def get_text_document(uri):
-        doc = MagicMock()
-        doc.source = sources.get(uri, "")
-        return doc
+        if uri not in documents:
+            doc = MagicMock()
+            doc.source = (sources or {}).get(uri, "")
+            documents[uri] = doc
+        return documents[uri]
 
     ws.get_text_document.side_effect = get_text_document
     return ws
@@ -92,6 +97,7 @@ class LifecycleTestServer(HandlerRegistryMixin):
     workspace: Any
     store: ContextStore = field(default_factory=ContextStore)
     fh: File_Handler = field(default_factory=File_Handler)
+    bazel_cache: BazelManagerCache = field(default_factory=BazelManagerCache)
     work_done_progress: Any = field(default_factory=MagicMock)
     CONFIGURATION_SECTION: str = "trlcServer"  # pylint: disable=invalid-name  # ALL_CAPS class constant
     _events: list = field(default_factory=list)
@@ -107,8 +113,12 @@ class LifecycleTestServer(HandlerRegistryMixin):
         return self.store.default_config
 
     def queue_event(self, kind, uri=None, content=None):
-        """Queue event."""
+        """Drain real scope events synchronously, without parsing TRLC."""
         self._events.append((kind, uri, content))
+        engine = ParseEngine(self)
+        engine.queue_event(kind, uri, content)
+        with patch.object(engine, "validate"):
+            engine._drain_and_validate()
 
     def stop_engine(self):
         """Stop engine (records the call; no real ParseEngine in these tests)."""
@@ -342,7 +352,7 @@ class TestDidOpen:
         # When: the file is opened
         _run(handlers["did_open"](server, _open_params(uri)))
         # Then: a "change" event carrying its content is queued
-        assert ("change", uri, "package A") in server._events
+        assert ("open", uri, "package A") in server._events
 
     def test_skips_config_fetch_when_folder_config_already_present(
         self, server, handlers
@@ -444,13 +454,6 @@ class TestOnConfigChangeRebindsOpenFiles:
         old_scope_id = server.store.scope_id_for_uri(uri)
         assert old_scope_id == FOLDER_URI  # WORKSPACE mode: folder-only id
 
-        # The real ParseEngine populates ls.fh while processing the
-        # "change" event did_open queues; this lightweight test double
-        # never runs that loop, so seed it directly to simulate a file the
-        # engine has already parsed at least once (the state
-        # _rebind_open_files_to_current_scopes iterates over).
-        server.fh.update_files(uri, "package A")
-
         # When: a config change switches the folder to DIRECTORY mode,
         # which reshapes scope_id from folder-only to folder::directory
         server._configuration_response = [{"parseMode": "directory"}, None]
@@ -481,7 +484,6 @@ class TestOnConfigChangeRebindsOpenFiles:
         uri = f"{FOLDER_URI}/a.rsl"
         server.workspace = _make_workspace({uri: "package A"})
         _run(handlers["did_open"](server, _open_params(uri, "package A")))
-        server.fh.update_files(uri, "package A")
         original_context = server.store.get_context_for_uri(uri)
 
         # When: a config change happens but doesn't alter parse_mode
@@ -494,6 +496,82 @@ class TestOnConfigChangeRebindsOpenFiles:
 
         # Then: the file's context is the exact same object as before
         assert server.store.get_context_for_uri(uri) is original_context
+
+
+@pytest.fixture
+def bazel_document(server, tmp_path, monkeypatch):
+    (tmp_path / "MODULE.bazel").touch()
+    path = tmp_path / "open.trlc"
+    path.write_text("package Example\n")
+    folder_uri = tmp_path.as_uri()
+    uri = path.as_uri()
+    server.workspace = _make_workspace({uri: path.read_text()})
+    server.workspace.folders = {folder_uri: "workspace"}
+    server.apply_config(ServerConfig(parse_mode=ParseMode.BAZEL), folder_uri)
+    monkeypatch.setattr(
+        server,
+        "_resolve_bazel_target",
+        lambda uri: TrlcLanguageServer._resolve_bazel_target(server, uri),
+    )
+    return folder_uri, uri
+
+
+def test_rule_class_change_rebinds_previously_unowned_file(
+    server, handlers, bazel_document
+):
+    folder_uri, uri = bazel_document
+
+    def build(_root, config):
+        labels = ["//:owner"] if "custom_trlc" in config.bazel_rule_classes else []
+        return SimpleNamespace(targets_for_file=lambda _: labels)
+
+    with patch(
+        "server.bazel.build_target_manager", side_effect=build
+    ) as manager:
+        _run(handlers["did_open"](server, _open_params(uri)))
+        assert server.store.scope_id_for_uri(uri) != f"{folder_uri}:://:owner"
+        server._configuration_response = [
+            None,
+            {"parseMode": "bazel", "bazel": {"ruleClasses": ["custom_trlc"]}},
+        ]
+        _run(
+            handlers["config_change"](
+                server, DidChangeConfigurationParams(settings=None)
+            )
+        )
+    assert server.store.scope_id_for_uri(uri) == f"{folder_uri}:://:owner"
+    assert manager.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "graph_file", ["BUILD", "MODULE.bazel", "reqs.bzl", None]
+)
+def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
+    server, handlers, bazel_document, graph_file
+):
+    folder_uri, uri = bazel_document
+    managers = [
+        SimpleNamespace(targets_for_file=lambda _, labels=labels: labels)
+        for labels in ([], ["//:owner"], ["//:renamed"])
+    ]
+    with patch(
+        "server.bazel.build_target_manager", side_effect=managers
+    ) as build:
+        _run(handlers["did_open"](server, _open_params(uri)))
+        previous = server.store.scope_id_for_uri(uri)
+        for target in ("//:owner", "//:renamed"):
+            if graph_file is None:
+                server.get_handler("extension.parseAll")(server)
+            else:
+                handlers["watched_files"](
+                    server, _watched_change(f"{folder_uri}/{graph_file}")
+                )
+            assert (
+                server.store.scope_id_for_uri(uri) == f"{folder_uri}::{target}"
+            )
+            assert server.store.get_context(previous) is None
+            previous = server.store.scope_id_for_uri(uri)
+    assert build.call_count == 3
 
 
 class TestDidClose:

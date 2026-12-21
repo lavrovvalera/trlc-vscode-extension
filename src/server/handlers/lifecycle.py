@@ -23,7 +23,7 @@ import asyncio
 import dataclasses
 import logging
 import os
-from typing import Callable, Optional, Set
+from typing import Optional, Set
 
 from lsprotocol.types import (
     SHUTDOWN,
@@ -47,11 +47,8 @@ from lsprotocol.types import (
 )
 
 from ..logging_config import level_from_name, set_log_level
-from ..message_handler import Vscode_Message_Handler
-from ..parse_context import ParseContext, ParseResult
 from ..server_config import ParseMode, ServerConfig
 from ..server_protocol import ServerProtocol
-from ..source_manager import Vscode_Source_Manager
 from ..token_utils import folder_for_uri, path_from_uri
 
 LOGGER = logging.getLogger(__name__)
@@ -74,64 +71,6 @@ _BAZEL_GRAPH_BASENAMES = frozenset(
 def _is_bazel_graph_file(uri: str) -> bool:
     name = os.path.basename(path_from_uri(uri))
     return name in _BAZEL_GRAPH_BASENAMES or name.endswith(".bzl")
-
-
-# One param per constructor input, plus the two injectable factories —
-# defaults preserve the exact prior behavior; tests (or a future caller)
-# can substitute lightweight doubles instead of the real VSM/message
-# handler without needing a live parse.
-# pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _context_factory(
-    ls,
-    scope_id: str,
-    uri: str,
-    message_handler_factory: Callable[[], Vscode_Message_Handler] = (
-        Vscode_Message_Handler
-    ),
-    vsm_factory: Callable[..., Vscode_Source_Manager] = Vscode_Source_Manager,
-) -> ParseContext:
-    """Build a fresh :class:`ParseContext` for *scope_id*, ready to pass to
-    :meth:`ContextStore.add_file`. Shared by ``did_open`` and
-    :func:`_rebind_open_files_to_current_scopes` so both build a context
-    identically."""
-    vmh = message_handler_factory()
-    vsm = vsm_factory(vmh, ls.fh, ls)
-    return ParseContext(
-        scope_id=scope_id,
-        result=ParseResult(vsm=vsm),
-        parse_mode=ls.get_config_for_uri(uri).parse_mode,
-    )
-
-
-def _rebind_open_files_to_current_scopes(ls) -> None:
-    """Re-derive every open file's scope_id under the current config and
-    move it to the (possibly new) matching context.
-
-    A uri's scope_id is normally fixed once, at ``did_open`` time (see
-    :meth:`ContextStore.add_file`). If the config changes afterwards in a
-    way that changes scope_id's shape for a folder (e.g. BAZEL mode's
-    target-resolution query starts/stops matching, or the parse mode itself
-    changes), already-open files stay bound to their stale scope_id and
-    never pick up the new one without a full reload. Called from
-    ``on_config_change``/``on_workspace_folders_change`` before the
-    resulting reparse.
-    """
-    for uri, content in ls.fh.snapshot().items():
-        old_scope_id = ls.store.scope_id_for_uri(uri)
-        new_scope_id = ls.uri_to_scope_id(uri)
-        if new_scope_id == old_scope_id:
-            continue
-        if old_scope_id is not None:
-            ls.store.remove_file(uri)
-        if new_scope_id:
-            ls.store.add_file(
-                new_scope_id,
-                uri,
-                content,
-                lambda scope_id=new_scope_id, uri=uri: _context_factory(
-                    ls, scope_id, uri
-                ),
-            )
 
 
 def _warn_invalid_patterns(ls, config: ServerConfig) -> None:
@@ -274,6 +213,7 @@ async def _refetch_folder_config_once(
     config_item = await _fetch_folder_config(ls, scope_uri)
     if config_item:
         _apply_config_and_warn(ls, config_item, folder_uri)
+        ls.queue_event("reparse")
 
 
 def _apply_config_and_warn(
@@ -310,10 +250,6 @@ def on_shutdown(ls, *_args):
 
 async def on_workspace_folders_change(ls, _: DidChangeWorkspaceFoldersParams):
     """Workspace folders did change notification."""
-    # Off the event loop: re-deriving scope_id may run a `bazel query`
-    # subprocess (up to 60s) in BAZEL mode — see did_open's own use of
-    # asyncio.to_thread for the same reason.
-    await asyncio.to_thread(_rebind_open_files_to_current_scopes, ls)
     ls.queue_event("reparse")
 
 
@@ -367,7 +303,6 @@ async def on_config_change(ls, _: DidChangeConfigurationParams):
             if i < len(configs) and configs[i]:
                 _apply_config_and_warn(ls, configs[i], folder_uri)
 
-        await asyncio.to_thread(_rebind_open_files_to_current_scopes, ls)
         ls.queue_event("reparse")
     except Exception:  # pylint: disable=broad-exception-caught  # pygls workspace_configuration may raise any exception
         LOGGER.error(
@@ -388,7 +323,6 @@ def did_change(ls, params: DidChangeTextDocumentParams):
 def did_close(ls, params: DidCloseTextDocumentParams):
     """Text document did close notification."""
     uri = params.text_document.uri
-    ls.store.remove_file(uri)
     ls.queue_event("delete", uri)
 
 
@@ -429,6 +363,7 @@ def cmd_parse_all(ls, *_args):
 async def did_open(ls, params: DidOpenTextDocumentParams):
     """Text document did open notification."""
     uri = params.text_document.uri
+    document = ls.workspace.get_text_document(uri)
     folder_uri = folder_for_uri(uri, ls.workspace.folders)
 
     if not (folder_uri and ls.store.has_folder_config(folder_uri)):
@@ -476,25 +411,9 @@ async def did_open(ls, params: DidOpenTextDocumentParams):
                 )
             )
 
-    # Create context for this file's scope if missing, and record the
-    # scope_id this uri was opened under so did_close can look it up
-    # later without recomputing (parseMode may change in between).
-    # Resolved off the event loop: in BAZEL mode the first resolution
-    # for a workspace runs a `bazel query` subprocess (up to 60 s), and
-    # blocking here would freeze every other LSP request meanwhile.
-    scope_id = await asyncio.to_thread(ls.uri_to_scope_id, uri)
-    document = ls.workspace.get_text_document(uri)
-
-    if scope_id:
-        ls.store.add_file(
-            scope_id,
-            uri,
-            document.source,
-            lambda: _context_factory(ls, scope_id, uri),
-        )
-
-    content = document.source
-    ls.queue_event("change", uri, content)
+    # The configuration request can outlive a close or reopen of this URI.
+    if ls.workspace.get_text_document(uri) is document:
+        ls.queue_event("open", uri, document.source)
 
 
 def register(server: "ServerProtocol") -> None:

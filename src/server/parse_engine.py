@@ -162,8 +162,8 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     def queue_event(self, kind: str, uri=None, content=None) -> None:
         """Enqueue a parse event and wake the worker thread.
 
-        *kind* is one of ``"change"``, ``"delete"``, ``"reparse"``, or
-        ``"reparse_files"``.
+        *kind* is one of ``"open"``, ``"change"``, ``"delete"``,
+        ``"reparse"``, or ``"reparse_files"``.
         """
         with self._queue_lock:
             self._queue.appendleft((kind, uri, content))
@@ -201,41 +201,81 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 self.cycle_complete.set()
 
     def _drain_and_validate(self) -> None:
-        """Drain the event queue, update File_Handler, then run validate()."""
+        """Apply editor events and rebind scopes before parsing."""
         while True:
+            reparse = False
+            opened = set()
+            previous_diagnostics = set()
             with self._queue_lock:
                 if not self._queue:
                     return
                 while self._queue:
                     action, uri, content = self._queue.pop()
-                    if action == "change":
+                    if action in ("open", "change"):
                         self._ls.fh.update_files(uri, content)
                         if uri:
                             self._dirty_uris.add(uri)
+                            if action == "open":
+                                opened.add(uri)
                     elif action == "reparse":
-                        # Full reparse: mark all currently known files dirty
-                        # so every open file gets a fresh publishDiagnostics.
-                        self._dirty_uris.update(self._ls.fh.snapshot().keys())
-                        # Config / workspace-folder changes invalidate any
-                        # cached Bazel query result so the next parse re-runs
-                        # `bazel query` against the new state.
-                        self._ls.bazel_cache.clear()
-                    elif action == "reparse_files":
-                        # A disk-level file change reported by the client's
-                        # file watcher (see lifecycle.on_watched_files_change)
-                        # that doesn't affect the Bazel target graph itself —
-                        # deliberately a no-op beyond waking the worker.
-                        # discover() re-walks/re-registers files fresh every
-                        # cycle regardless, and _validate_scope's own input
-                        # signature comparison already detects the changed
-                        # file's new mtime/content and reparses accordingly;
-                        # forcing a bazel_cache clear here would only add an
-                        # unnecessary full `bazel query` re-run.
-                        pass
-                    else:
+                        reparse = True
+                    elif action == "delete":
                         self._ls.fh.delete_files(uri)
+                        self._ls.store.remove_file(uri)
                         self._dirty_uris.discard(uri)
+                        opened.discard(uri)
+
+            if reparse:
+                self._ls.bazel_cache.clear()
+                opened = self._ls.fh.snapshot().keys()
+                self._dirty_uris.update(opened)
+                previous_diagnostics = self._published_diagnostic_uris()
+
+            # Scope resolution can launch a Bazel query. Do not hold the
+            # queue lock while the editor is still sending changes.
+            if opened:
+                self._bind_open_files(opened)
             self.validate()
+            if previous_diagnostics:
+                removed = previous_diagnostics - self._published_diagnostic_uris()
+                for uri in removed:
+                    self._ls.text_document_publish_diagnostics(
+                        PublishDiagnosticsParams(uri=uri, diagnostics=[])
+                    )
+
+    def _published_diagnostic_uris(self) -> set:
+        return {
+            uri
+            for context in self._ls.store.snapshot_contexts().values()
+            for uri in context.snapshot().diagnostics
+        }
+
+    def _bind_open_files(self, uris) -> None:
+        ls = self._ls
+        files = ls.fh.snapshot()
+        for uri in uris:
+            old_scope = ls.store.scope_id_for_uri(uri)
+            scope_id = ls.uri_to_scope_id(uri)
+            if old_scope == scope_id:
+                continue
+            if old_scope:
+                ls.store.remove_file(uri)
+            if scope_id:
+                ls.store.add_file(
+                    scope_id,
+                    uri,
+                    files[uri],
+                    lambda: self._new_context(scope_id, uri),
+                )
+
+    def _new_context(self, scope_id: str, uri: str) -> ParseContext:
+        ls = self._ls
+        vsm = self._vsm_factory(self._message_handler_factory(), ls.fh, ls)
+        return ParseContext(
+            scope_id=scope_id,
+            result=ParseResult(vsm=vsm),
+            parse_mode=ls.get_config_for_uri(uri).parse_mode,
+        )
 
     # ------------------------------------------------------------------
     # Parse + publish
@@ -255,8 +295,6 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         # (config/workspace-folder change, see the "reparse" branch above).
         self._ls.bazel_cache.evict_retryable_errors()
 
-        # Locked snapshot: contexts may be added/removed concurrently by
-        # did_open/did_close on the main thread while this iterates.
         contexts_to_validate = self._ls.store.snapshot_contexts()
         if not contexts_to_validate:
             # No active contexts — nothing to parse
@@ -295,7 +333,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             )
         )
 
-    def _create_vsm(self, sample_uri: str, context: ParseContext):
+    def _create_vsm(self, sample_uri: str):
         """Create a fresh (message handler, VSM, config) triple for
         *sample_uri*'s current configuration — not yet registered with any
         files. Uses the injected factories rather than constructing the
@@ -307,14 +345,12 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             vmh,
             ls.fh,
             ls,
-            verify_mode=context.parse_mode == ParseMode.WORKSPACE,
+            verify_mode=config.parse_mode == ParseMode.WORKSPACE,
             exclude_patterns=getattr(config, "exclude_patterns", []),
         )
         return vmh, vsm, config
 
-    def _build_vsm(
-        self, scope_id: str, sample_uri: str, context: ParseContext
-    ):
+    def _build_vsm(self, scope_id: str, sample_uri: str):
         """Create a fresh VSM for *scope_id* and run file discovery.
 
         Returns ``(vmh, vsm, fallback_reason)`` with all inputs registered
@@ -331,7 +367,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         :meth:`_validate_scope`.
         """
         ls = self._ls
-        vmh, vsm, config = self._create_vsm(sample_uri, context)
+        vmh, vsm, config = self._create_vsm(sample_uri)
         strategy = get_scope_strategy(config.parse_mode)
         scope_root = strategy.scope_root(scope_id, sample_uri)
         try:
@@ -351,11 +387,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         """Validate a single scope and publish its diagnostics."""
         ls = self._ls
 
-        # context.open_files (uri -> content) is mutated by did_open/did_close
-        # on the main thread; sample_uri() takes the store's lock internally.
         sample_uri = ls.store.sample_uri(context)
 
-        built = self._build_vsm(scope_id, sample_uri, context)
+        built = self._build_vsm(scope_id, sample_uri)
         if built is None:
             # BAZEL mode's discovery hit BazelUnavailable this cycle (see
             # _build_vsm) — the popup already fired; skip this scope
