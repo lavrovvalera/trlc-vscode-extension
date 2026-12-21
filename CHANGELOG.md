@@ -19,6 +19,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Refresh Bazel scopes for open files when build files or settings change;
+  report partial query results and back off after timeouts.
 - Remove blank lines after section opening braces and before section and record
   closing braces while preserving blank lines between records; ensure
   non-empty formatted files end with exactly one line ending.

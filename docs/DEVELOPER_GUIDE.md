@@ -214,11 +214,11 @@ stale after an edit that *should* have changed them, check:
 - For DIRECTORY/BAZEL mode, was the file saved, or is it relying on the
   open-buffer content path (`_read_file()` in `scope_strategies.py`)?
 - For BAZEL mode, is `ls.bazel_cache` (a `BazelManagerCache`) serving a
-  stale cached `bazel query` result? It's cleared on any `"reparse"` event
-  (config change, folder change, `parseAll`) — force one of those, or call
-  `ls.bazel_cache.clear()` directly when debugging. A prior query failure is
-  also cached (as a `BazelQueryError`) until the next clear — check the
-  server log for the original error if a BAZEL-mode scope never resolves.
+  stale `bazel query` result? The parse worker clears discovery before
+  resolving open files again on configuration, workspace folder, or Bazel
+  graph changes, and on **TRLC: Parse All**. Check the server log for the
+  original query failure or partial-result warning. A timeout or server-lock
+  failure retries only on a parse cycle after its backoff deadline.
 
 ### Manually verify per-scope isolation
 

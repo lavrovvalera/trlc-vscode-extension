@@ -124,8 +124,7 @@ every usage or only nearby ones.
 | **workspace** (default) | The open file(s), plus any schema (`.rsl`) file they transitively `import` in the same workspace folder. | Everyday interactive editing — fastest mode. | "Find All References" and rename come back incomplete (files outside the open set are invisible to them). |
 | **directory** | Only the other files in the *same folder* as the open file — nothing from sibling or parent folders. | Large monorepos where two unrelated teams' folders happen to reuse the same definition name. | Cross-folder references (jump to definition into another folder) come back empty. |
 | **repo** | Every `.rsl`/`.trlc` file in the open file's entire workspace folder, walked recursively. | "Find All References" and workspace-wide rename — the only mode that sees every usage. | Slower to parse; two unrelated files anywhere in the folder that happen to share a name produce a false "duplicate definition" error. |
-| **bazel** | The Bazel target that declares the open file as a source, plus that target's other declared sources. Falls back to **directory** mode, quietly, only when the query *succeeded* but this particular file isn't owned by any target. | Monorepos organized into fine-grained Bazel targets, where "everything in this folder" is too broad or too narrow. | If no Bazel workspace can be found, or the `bazel query` itself fails (bad `bazel` executable, broken `WORKSPACE`/`MODULE.bazel`), you get a one-time error popup and **no** fallback — the affected file(s) show no diagnostics until the setup is fixed and reparsed (`Trlc: Parse All`), rather than silently switching to directory-mode parsing (see
-**TRLC: Parse All** below). |
+| **bazel** | The open file's owning Bazel target and its transitive `.rsl` and `.trlc` inputs. If no Bazel workspace is found, it quietly uses **directory** mode. | Monorepos organized into fine-grained Bazel targets, where "everything in this folder" is too broad or too narrow. | If Bazel is present but the query fails or no target owns the file, TRLC reports the problem rather than scanning the directory. |
 
 The setting is `Trlc Server: Parse Mode` — see [Configuring Parse
 Mode](#configuring-parse-mode) below for where to set it, and [All
@@ -140,7 +139,20 @@ Settings](#all-settings) for the exact tooltip text.
 3. Select a mode — see the [How TRLC Discovers Files](#how-trlc-discovers-files)
    table above for what each one loads.
 
-**Note:** Settings take effect on the next file edit or save.
+Discovery settings apply to files that are already open; no reopen is needed.
+
+### Bazel discovery
+
+- If a VS Code workspace folder is part of a Bazel workspace, its enclosing
+  Bazel root is used even when the open file is under a nested `MODULE.bazel`.
+  To use the nested workspace instead, open it as its own VS Code folder.
+- Use `Trlc Server > Bazel: Rule Classes` to add the actual Bazel rule class
+  (not the public macro name) for custom TRLC rules. Keep the existing entries
+  if the workspace also uses those rules.
+- Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
+  `WORKSPACE`, `WORKSPACE.bazel`, `MODULE.bazel`, `REPO.bazel`, and `.bzl`
+  files) refresh discovery and can move open files into a different target
+  scope.
 
 ## All Settings
 
@@ -166,7 +178,8 @@ wording).
 
 Available via `F1` / Command Palette:
 
-- **TRLC: Parse All** — force a full reparse of every open scope.
+- **TRLC: Parse All** — refresh discovery and reparse open files. This
+  also resets Bazel retry delays and allows current warnings to be shown again.
 - **TRLC: Reset Setup** — reinstall the server's Python dependencies from
   scratch. Use this if the extension isn't starting after an update.
 - **TRLC: Show Output** — open the "[pygls] TrlcLanguageServer" output
@@ -186,11 +199,17 @@ Available via `F1` / Command Palette:
   different folders: switch `Trlc Server: Parse Mode` to `directory`.
 - **Rename or "Find All References" missing results**: these require
   `Trlc Server: Parse Mode` set to `repo`.
-- **"Bazel parsing unavailable" popup, no diagnostics in `bazel` mode**: no
-  Bazel workspace was found, or `bazel query` itself failed — check the
-  `bazel_executable` setting and that a `WORKSPACE`/`MODULE.bazel` file
-  exists above the open file. Once fixed, run **TRLC: Parse All** (the
-  failure is cached until then, so editing alone won't retry it).
+- **No TRLC targets or no owning target in `bazel` mode**: check the rule
+  classes setting and the target's `srcs`. Use **TRLC: Show Files In Scope**
+  to inspect its inputs once a scope is available.
+- **Partial Bazel query results**: TRLC reports an excerpt of Bazel's error
+  output and parses any usable inputs it found. A missing target is reported
+  separately from a target with no TRLC inputs. Fix the Bazel error or target
+  and run **TRLC: Parse All** if discovery hasn't refreshed.
+- **Bazel query failed**: check the executable setting and Bazel's error.
+  Timeouts and Bazel server-lock conflicts retry on later parse activity,
+  with delays that increase up to one minute. Other failures wait for a
+  discovery refresh. An unchanged warning isn't repeated on every edit.
 - **Need more detail on a parsing/scope problem**: raise `Trlc Server: Log
   Level` to `debug` and check the "[pygls] TrlcLanguageServer" output
   channel — this is the general-purpose verbosity knob and the first thing

@@ -201,9 +201,9 @@ observes a torn (mismatched) pair. See [Concurrency](#concurrency) for the
 mechanism and the one handler rule.
 
 Lifecycle:
-- **Created** on `did_open` if not present for this scope.
+- **Created** by the parse worker when an open file has no context for its scope.
 - **Updated** on `did_change` (content) and by each parse cycle (`result` swap).
-- **Destroyed** when the last open file in the scope closes.
+- **Destroyed** when the last open file closes or is rebound to another scope.
 
 `contexts`, `open_files`, and the `uri -> scope_id` map are owned by
 `ContextStore`, never mutated on `ParseContext` directly:
@@ -212,12 +212,14 @@ Lifecycle:
 sequenceDiagram
     participant Editor as VSCode Editor
     participant Main as Event loop (LSP handler)
+    participant Worker as ParseEngine worker
     participant Store as ContextStore
     participant Ctx as ParseContext (instance)
 
     Editor->>Main: did_open(uri)
-    Main->>Main: uri_to_scope_id(uri)<br/>apply Scope filter, delegate to parse-mode's ScopeStrategy
-    Main->>Store: add_file(scope_id, uri, content, context_factory)
+    Main->>Worker: queue_event("open", uri, content)
+    Worker->>Worker: uri_to_scope_id(uri)<br/>apply Scope filter and ScopeStrategy
+    Worker->>Store: add_file(scope_id, uri, content, context_factory)
     alt scope_id not yet known (1st file in this scope)
         Store->>Ctx: context_factory()
         Note over Ctx: NEW ParseContext, result=ParseResult(empty vsm, {}).<br/>Once per scope, on its first file open.
@@ -226,12 +228,11 @@ sequenceDiagram
     end
     Store->>Ctx: open_files[uri] = content
     Store->>Store: uri_scope_map[uri] = scope_id
-    Store-->>Main: context now tracked
-    Main->>Main: queue_event("change", uri, content)
-    Note over Main: wakes ParseEngine worker thread
+    Store-->>Worker: context now tracked
 
     Editor->>Main: did_close(uri)
-    Main->>Store: remove_file(uri)
+    Main->>Worker: queue_event("delete", uri)
+    Worker->>Store: remove_file(uri)
     Store->>Ctx: open_files.pop(uri)
     alt scope now empty
         Store->>Ctx: delete ParseContext
@@ -241,7 +242,7 @@ sequenceDiagram
 ### Scope ID format
 
 `scope_id` is both a dict key in `ContextStore`'s `contexts` map and a string
-that survives a round trip: built when a file opens
+that survives a round trip: built when an open file is bound
 (`TrlcLanguageServer.uri_to_scope_id`), decoded later by the parse engine to
 recover which folder/directory/target to scan. One shared format on both ends
 keeps the two directions from drifting:
@@ -249,9 +250,9 @@ keeps the two directions from drifting:
 - **WORKSPACE/REPO**: `folder_uri` (e.g. `file:///home/user/project`)
 - **DIRECTORY**: `folder_uri::directory_path` (e.g. `file:///project::/project/src/utils`)
 - **BAZEL**: `folder_uri::target_label` (e.g. `file:///project::/pkg:trlc_spec`);
-  DIRECTORY-shaped fallback format when the folder isn't a Bazel workspace at
-  all (`BazelWorkspaceNotFoundError`); no scope_id when Bazel is genuinely
-  unavailable (broken query/build) — see [Bazel](#bazel).
+  directory-shaped ID when no target owns the file. That ID only implies
+  directory-mode parsing when there is no Bazel workspace at all. A failed
+  discovery query can leave the file without a scope ID — see [Bazel](#bazel).
 
 Built and parsed exclusively via `token_utils.encode_scope_id()` /
 `decode_scope_id()` — no caller hand-rolls the `"::"` split.
@@ -305,14 +306,13 @@ sequenceDiagram
     Client->>Proc: initialize / initialized
     Client->>Proc: textDocument/didOpen
     Proc->>EL: did_open handler (async)
-    EL->>EL: asyncio.to_thread(scope_id resolution)
-    opt BAZEL mode, workspace not cached yet
-        EL->>Bazel: run bazel query --output=xml
-        Note over Bazel: short-lived — spawned by whichever<br/>thread gets there first (single-flight,<br/>see BazelManagerCache)
-        Bazel-->>EL: XML stdout / non-zero exit
+    EL->>PW: queue_event("open", uri, content)
+    PW->>PW: debounce and resolve open-file scopes
+    opt BAZEL mode, discovery not cached yet
+        PW->>Bazel: run bazel query --output=xml
+        Bazel-->>PW: XML stdout / exit status and stderr
     end
-    EL->>PW: queue_event(...) — wakes worker
-    PW->>PW: debounce, parse, publish (see edit→parse→publish diagram below)
+    PW->>PW: parse and publish (see edit→parse→publish diagram below)
     PW-->>Client: publishDiagnostics
 
     User->>Client: close editor / disable extension
@@ -331,11 +331,10 @@ Three participants touch shared server state:
   `on_workspace_folders_change`, config changes — `handlers/lifecycle.py`).
 - **Handler pool** — pygls runs *sync* feature handlers (`completion`,
   `hover`, `navigation`, `rename`, `status`, `did_change`, `did_close`) on a
-  thread pool; event-loop handlers offload slow scope resolution onto it via
-  `asyncio.to_thread(...)`. The request side is a *pool of threads*, not one.
+  thread pool. The request side is a *pool of threads*, not one.
 - **Parse worker** — the single `ParseEngine` thread
   (`_run` → `_drain_and_validate` → `validate` → `_validate_scope`) that
-  debounces edits and runs the actual TRLC parse.
+  debounces edits, resolves open-file scopes, and runs the actual TRLC parse.
 
 Two ownership rules cover all shared state:
 
@@ -354,10 +353,9 @@ handler pool would let a request thread race `_drain_and_validate`. To trigger
 a parse from outside the worker, `queue_event(...)` and let the worker pick
 it up.
 
-**`ContextStore`** uses an `RLock` (not a plain `Lock`) because `did_open`
-needs two nested steps under one hold: read which config applies to a URI,
-then — if this is the first file in the scope — *create* the `ParseContext`.
-Lock holds are always plain dict operations; parsing happens outside the lock:
+**`ContextStore`** uses an `RLock` so operations can compose locked helpers,
+such as reading the applicable config while creating a `ParseContext`.
+Scope resolution and parsing happen outside the store lock:
 
 ```python
 contexts = ls.store.snapshot_contexts()   # locked copy
@@ -404,7 +402,11 @@ sequenceDiagram
     Req->>Engine: queue_event(kind, uri, content)
     Note over Engine: sets trigger flag — worker wakes,<br/>debounces 300ms, restarts the wait<br/>if triggered again meanwhile
 
-    Engine->>Engine: _drain_and_validate()<br/>ls.fh.update_files(uri, content)<br/>track dirty_uris (worker-private, no lock)
+    Engine->>Engine: drain events, update buffers, track dirty URIs
+    opt graph, settings, workspace folder change, or Parse All
+        Engine->>Engine: clear Bazel discovery before resolving all open URIs
+    end
+    Engine->>Store: bind new or affected open files to current scopes
     Engine->>Store: snapshot_contexts()
     Store-->>Engine: locked copy {scope_id: ParseContext}
 
@@ -439,11 +441,8 @@ never killed mid-cycle (no half-published result or truncated publish). The
 LSP `shutdown` request therefore completes only once any in-flight parse cycle
 has finished (or 5s elapses).
 
-`ContextStore`'s lock, `ParseEngine._queue_lock`, and `File_Handler`'s lock
-are never held nested: the store lock is released before `queue_event` (which
-takes `_queue_lock`), and `_drain_and_validate` releases `_queue_lock` before
-`validate()` runs (which takes only the store lock, via
-`snapshot_contexts()`).
+The worker releases `ParseEngine._queue_lock` before scope resolution and
+validation, so a slow Bazel query does not block handlers from queuing events.
 
 ### Implications
 
@@ -462,117 +461,40 @@ takes `_queue_lock`), and `_drain_and_validate` releases `_queue_lock` before
 
 ## Bazel
 
-`BazelManagerCache` (`bazel.py`, `ls.bazel_cache`) holds, per Bazel workspace
-root, the `BazelTargetManager` built from a single `bazel query`.
-`BazelScopeStrategy` (`scope_strategies.py`) uses that cached manager both to
-discover which files belong to a scope and to resolve which target a document
-belongs to.
-
-### Why the cache and single-flight
-
-`bazel query` is a real subprocess that can take sub-second to tens of
-seconds. Running it under a lock other LSP requests need would stall them for
-the query's whole duration; running it once per parse cycle would repeat that
-cost on every keystroke's debounce. So it runs at most once per workspace,
-outside any lock, single-flighted.
-
-A query can fail (bad executable, broken BUILD file), or succeed but find
-nothing relevant to one file (no TRLC targets, no matching rule classes, file
-in no target's `srcs`, a resolved target with no parse-relevant files). These
-are distinct from "no `WORKSPACE`/`MODULE.bazel` here at all": they mean Bazel
-*is* set up but something needs fixing. Each shows one clear popup and leaves
-the scope alone (no context, or last-published diagnostics kept) — see
-[Resolution outcomes](#resolution-outcomes).
-
-A folder with no `WORKSPACE`/`MODULE.bazel` marker
-(`BazelWorkspaceNotFoundError`) is deliberately *not* a workspace-level
-failure, even though it subclasses `BazelUnavailable`: a multi-root or nested
-setup can legitimately mix Bazel and non-Bazel folders. It is the sole
-condition that gets a quiet `DirectoryScopeStrategy` fallback with no popup,
-negative-cached until the workspace folders themselves change.
+`BazelManagerCache` (`bazel.py`, `ls.bazel_cache`) holds a `BazelTargetManager`
+per resolved root and effective executable, rule classes, shared-server flag,
+and query timeout. Scope binding and file discovery resolve the root through
+`resolve_bazel_manager()`, preferring the root enclosing the VS Code folder
+over any nested root below that folder.
 
 ### Cache mechanics
 
-`BazelManagerCache.get_or_build(cache_key, factory)` builds a manager at most
-once per *cache_key*: the first caller runs *factory* (constructs a
-`BazelTargetManager` and runs its one `build_targets()` — the `bazel query` +
-XML parse) outside any lock; concurrent callers for the same key wait on the
-in-flight build (a per-entry `Event`) instead of starting their own. A factory
-failure — including `BazelWorkspaceNotFoundError` — is negative-cached and
-re-raised to every subsequent caller until `clear()`, so a broken setup fails
-fast. `clear()` drops all cached managers and runs on any `"reparse"` event
-(config change, folder change, `extension.parseAll`), so a workspace edit — or
-a fixed `bazel_executable` — can't serve stale data.
+The initial target query runs outside the cache lock; concurrent callers for
+the same key wait for that build rather than launch another query. Each
+manager also caches dependency queries by target label. The worker clears
+discovery on build-graph, settings, or workspace folder changes and
+**TRLC: Parse All**, then re-derives scope IDs for open files before parsing.
 
-`BazelManagerCache.evict_retryable_errors()` runs once per parse cycle
-(`ParseEngine.validate()`, before contexts are validated) and drops only
-transient failures. `_is_bazel_error_retryable` classifies a `BazelQueryError`
-as retryable when the subprocess produced no real exit code (`returncode is
-None`: timeout, missing executable, OS error) or exited with Bazel's "server
-lock held by another command" code (32). `BazelWorkspaceNotFoundError` and any
-other returncode are structural and left alone. A cache key's "already warned"
-state (`consume_error_for_warning`) is tracked separately from the entry so a
-retried transient failure doesn't re-show the popup for a still-ongoing
-problem; only `clear()` resets it.
+Only subprocess timeouts and Bazel server-lock errors (exit 32) are retried.
+Discovery and per-label `deps()` failures have independent backoff; a later
+parse cycle can retry after 1, 2, 4, … seconds, capped at 60. Other failures
+remain cached until discovery is refreshed.
 
-This `Event`-based single-flight is the only place a manager's first build is
-serialized — `BazelTargetManager.build_targets()` has no build-time lock; it
-takes its `_lock` only briefly to read/write `_targets`/`_file_to_targets`.
-That is sufficient because a manager instance is never reachable by a second
-thread until `get_or_build` finished building it; the one other call site
-(`BazelScopeStrategy.discover()`, worker thread only) always hits the
-already-populated early-return in `build_targets()`.
-
-`resolve_bazel_manager(ls, folder_path, config)` is the single entry point
-both `BazelScopeStrategy.scope_id()` (via
-`TrlcLanguageServer._resolve_bazel_target`) and `BazelScopeStrategy.discover()`
-call. It resolves the workspace root, delegates to `get_or_build`, and — the
-first time a cache_key's failure is observed (`consume_error_for_warning`) —
-shows one `MessageType.Error` popup naming the reason, then re-raises
-`BazelUnavailable` (or `BazelWorkspaceNotFoundError` / `BazelQueryError`).
-When no workspace root is found, the cache key falls back to *folder_path*
-itself, so that failure is single-flighted and negative-cached like any query
-failure — not re-walked every parse cycle.
+Query failures during manager construction are reported for the cache key.
+Scope warnings are tracked separately by scope ID. Repeating the same reason
+doesn't show another popup until it changes, the problem clears, or
+**TRLC: Parse All** resets notification state.
 
 ### Resolution outcomes
 
-```mermaid
-flowchart TD
-    A[BazelScopeStrategy.discover /<br/>scope_id, via resolve_bazel_manager] --> B[BazelManagerCache.get_or_build]
-    B --> C{Build succeeded?}
-    C -->|no: BazelWorkspaceNotFoundError —<br/>negative-cached, no popup| F2[Quiet fallback: DirectoryScopeStrategy]
-    C -->|no: bazel query/build failed —<br/>negative-cached, retried next<br/>cycle if transient| U[BazelUnavailable raised]
-    C -->|yes| E{Any TRLC targets found<br/>workspace-wide?}
-    E -->|no| WS["_warn_and_skip:<br/>one Warning popup, raise BazelUnavailable"]
-    E -->|yes| D{File owned by a target?}
-    D -->|no| WS
-    D -->|yes| FI{files_for_target closure<br/>non-empty?}
-    FI -->|no| WS
-    FI -->|yes| G[Register target's srcs<br/>into scope's vsm]
-    WS --> N[No scope / skip this cycle]
-    U --> P{First observer of<br/>this cache entry's error?}
-    P -->|yes| W[One Error popup + log line]
-    P -->|no| S[No popup — already warned]
-    W --> N
-    S --> N
-```
-
-`did_open` resolves a BAZEL-mode document's scope
-(`uri_to_scope_id` → `_resolve_bazel_target`) via
-`await asyncio.to_thread(...)`, so the first resolution's underlying
-`bazel query` runs off the event loop and other concurrent LSP requests stay
-responsive. Other parse modes' scope resolution is pure in-memory computation
-and returns immediately.
-
-### Implications
-
-- A workspace's `bazel query` result is shared by every scope resolution and
-  parse-cycle discovery for that workspace — never repeated per file or cycle.
-- Any Bazel failure or "query found nothing usable" shows one popup and leaves
-  the scope alone until the next reparse (or, for transient query/build
-  failures, the next cycle via `evict_retryable_errors`) — see the outcomes
-  table above. Only a folder with no Bazel workspace at all degrades quietly to
-  directory-mode parsing.
+| Outcome | Parse behavior |
+|---|---|
+| No Bazel root | Quiet directory-mode fallback. |
+| Discovery failed | Report the error and leave the file unbound. A later cycle may bind it once discovery succeeds. |
+| No matching rule or owning target | Warn and skip the scope; no directory-mode fallback. |
+| Exit status 3 with usable XML | Report the stderr excerpt and parse usable target inputs; do not treat empty partial discovery as proof that no targets exist. |
+| Target disappeared | Report the missing label separately from a target found with no TRLC inputs. |
+| Unusable dependency query | Report the reason and skip the target for this cycle. |
 
 ---
 
@@ -697,7 +619,7 @@ string prefix, which would treat `/home/foo-bar` as contained within
 | `config` | `ServerConfig` (property) | `store.default_config` — a property for call-site compatibility |
 | `fh` | `File_Handler` | In-memory URI → content map |
 | `refs` | `ReferenceResolver` | Cross-file find-references, shared by navigation and rename |
-| `bazel_cache` | `BazelManagerCache` | Per-workspace `BazelTargetManager` cache — see [Bazel](#bazel) |
+| `bazel_cache` | `BazelManagerCache` | `BazelTargetManager` cache keyed by root and effective settings — see [Bazel](#bazel) |
 | `engine` | `ParseEngine` | Background worker thread |
 
 `uri_to_scope_id()` (parse-mode-dependent scope math) stays on
