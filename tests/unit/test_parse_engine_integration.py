@@ -52,6 +52,7 @@ from lsprotocol.types import (
 
 from server.bazel import BazelUnavailable
 from server.context_store import ContextStore
+from server.file_handler import File_Handler
 from server.parse_context import ParseContext, ParseResult
 from server.parse_engine import ParseEngine
 from server.server_config import ParseMode, ServerConfig
@@ -150,6 +151,27 @@ class TestDrainAndValidate:
             engine._drain_and_validate()
         # Then: the file handler removes the file
         ls_stub.fh.delete_files.assert_called_once_with("file://x")
+
+    def test_open_file_is_rebound_on_later_cycle_after_discovery_recovers(
+        self, engine, ls_stub
+    ):
+        uri = "file:///workspace/sample.trlc"
+        scope = "file:///workspace:://:example"
+        ls_stub.fh = File_Handler()
+        ls_stub.get_config_for_uri.return_value = ServerConfig(
+            parse_mode=ParseMode.BAZEL
+        )
+        ls_stub.uri_to_scope_id.side_effect = [None, scope]
+        with patch.object(engine, "validate"):
+            engine.queue_event("open", uri, "package Example")
+            engine._drain_and_validate()
+            assert ls_stub.store.get_context_for_uri(uri) is None
+
+            engine.queue_event("change", uri, "package Example\n")
+            engine._drain_and_validate()
+        context = ls_stub.store.get_context_for_uri(uri)
+        assert context.scope_id == scope
+        assert context.open_files[uri] == "package Example\n"
 
     def test_reparse_calls_neither_update_nor_delete(self, engine, ls_stub):
         # Given: a queued "reparse" event
@@ -465,20 +487,6 @@ class TestValidateEmptyWorkspace:
         ls_stub.text_document_publish_diagnostics.assert_not_called()
         ls_stub.window_log_message.assert_not_called()
         assert engine._scope_signatures == {}
-
-    def test_still_evicts_retryable_bazel_errors(self, engine, ls_stub):
-        """A transient Bazel failure (server lock, timeout) should be
-        retried on the very next parse cycle even when that cycle has no
-        active contexts to validate — otherwise a workspace with nothing
-        open yet would never get the chance to clear a stale transient
-        failure before something is finally opened in it."""
-        # Given: no scopes have ever been opened
-        assert not ls_stub.store.snapshot_contexts()
-        # When: validate() runs
-        engine.validate()
-        # Then: the retryable-error eviction still ran
-        ls_stub.bazel_cache.evict_retryable_errors.assert_called_once()
-
 
 # ---------------------------------------------------------------------------
 # validate — per-scope diagnostic publish cycle

@@ -42,6 +42,7 @@ from server.bazel import (
     BazelTarget,
     BazelTargetManager,
     BazelTargetNotFoundError,
+    BazelTimeoutError,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
     _is_bazel_error_retryable,
@@ -154,8 +155,7 @@ class TestResolveBazelManager:
 
 
 class TestIsBazelErrorRetryable:
-    """`_is_bazel_error_retryable` — the classification driving
-    `BazelManagerCache.evict_retryable_errors`."""
+    """Check which query failures qualify for an automatic retry."""
 
     def test_workspace_not_found_is_not_retryable(self):
         """ "No Bazel workspace here" is a stable fact about the folder,
@@ -164,11 +164,14 @@ class TestIsBazelErrorRetryable:
             BazelWorkspaceNotFoundError("/ws")
         )
 
-    def test_timeout_style_error_with_no_returncode_is_retryable(self):
-        """A timeout/missing-executable/OS-error BazelQueryError never got
-        a real exit code (returncode=None) — momentary, worth retrying."""
+    def test_timeout_is_retryable(self):
         assert _is_bazel_error_retryable(
-            BazelQueryError("Bazel command timed out (180 s)")
+            BazelTimeoutError("Bazel command timed out (180 s)")
+        )
+
+    def test_missing_executable_needs_explicit_refresh(self):
+        assert not _is_bazel_error_retryable(
+            BazelQueryError("Bazel executable not found")
         )
 
     def test_server_lock_returncode_is_retryable(self):
@@ -189,120 +192,54 @@ class TestIsBazelErrorRetryable:
         assert not _is_bazel_error_retryable(RuntimeError("boom"))
 
 
-class TestBazelManagerCacheRetry:
-    """`BazelManagerCache.evict_retryable_errors` and the warned-key
-    lifecycle it interacts with."""
+@pytest.mark.parametrize("query_kind", ["discovery", "deps"])
+def test_timeouts_retry_at_exponential_intervals_and_recover(tmp_path, query_kind):
+    now = 0.0
+    (tmp_path / "MODULE.bazel").touch()
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    cache = BazelManagerCache()
+    if query_kind == "discovery":
+        xml = "<query/>"
 
-    def test_evict_retryable_errors_forces_a_fresh_build_next_call(self):
-        """A transient failure (returncode=None) is dropped by
-        evict_retryable_errors, so the next get_or_build re-runs the
-        factory instead of re-raising the stale error."""
-        cache = BazelManagerCache()
-        manager = object()
-        calls = []
-
-        def factory():
-            calls.append(1)
-            if len(calls) == 1:
-                raise BazelQueryError("Bazel command timed out (180 s)")
+        def build():
+            manager.build_targets()
             return manager
 
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", factory)
-        assert len(calls) == 1
+        def load():
+            return cache.get_or_build(str(tmp_path), build)
+    else:
+        xml = '<query><rule name="//pkg:a"/></query>'
 
-        # When: the parse-cycle eviction runs before the next call
-        cache.evict_retryable_errors()
-        result = cache.get_or_build("/ws", factory)
+        def load():
+            return manager.files_for_target("//pkg:a")
 
-        # Then: the factory re-ran and succeeded
-        assert result is manager
-        assert len(calls) == 2
-
-    def test_evict_retryable_errors_leaves_structural_failures_cached(self):
-        """A non-retryable failure (e.g. BazelWorkspaceNotFoundError, or a
-        real query error) must survive evict_retryable_errors — only
-        clear() should reset it."""
-        cache = BazelManagerCache()
-        calls = []
-
-        def failing_factory():
-            calls.append(1)
-            raise BazelWorkspaceNotFoundError("/ws")
-
-        with pytest.raises(BazelWorkspaceNotFoundError):
-            cache.get_or_build("/ws", failing_factory)
-
-        # When: the parse-cycle eviction runs
-        cache.evict_retryable_errors()
-
-        # Then: the structural failure is still cached, factory not re-run
-        with pytest.raises(BazelWorkspaceNotFoundError):
-            cache.get_or_build("/ws", failing_factory)
-        assert len(calls) == 1
-
-    def test_retry_of_a_persistent_failure_does_not_warn_again(self):
-        """If a transient failure is evicted and retried but fails again
-        with the *same* underlying problem, consume_error_for_warning must
-        not fire a second time — only clear() (or an intervening success)
-        should let it warn again."""
-        cache = BazelManagerCache()
-
-        def failing_factory():
-            raise BazelQueryError("Bazel command timed out (180 s)")
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_factory)
-        assert cache.consume_error_for_warning("/ws") is not None
-
-        # When: evicted and retried, failing the same way again
-        cache.evict_retryable_errors()
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_factory)
-
-        # Then: no second warning for the still-ongoing problem
-        assert cache.consume_error_for_warning("/ws") is None
-
-    def test_clear_after_recovery_lets_a_later_distinct_failure_warn_again(
-        self,
+    with (
+        patch("server.bazel.monotonic", side_effect=lambda: now),
+        patch.object(
+            client,
+            "_run_bazel_query_xml",
+            side_effect=[
+                *(BazelTimeoutError("Bazel command timed out") for _ in range(4)),
+                BazelQueryResult(xml),
+            ],
+        ) as query,
     ):
-        """A successful build stays cached until clear() (the only path
-        back to a fresh build once a workspace recovers) — and clear()
-        itself resets the warned-keys set, so a later, distinct failure
-        for the same workspace still gets its own popup."""
-        cache = BazelManagerCache()
-        manager = object()
-        outcomes = iter(
-            [BazelQueryError("Bazel command timed out (180 s)"), manager]
-        )
+        for now, expected_calls in (
+            (0, 1), (0.9, 1), (1, 2), (2.9, 2),
+            (3, 3), (6.9, 3), (7, 4), (14.9, 4),
+        ):
+            with pytest.raises(BazelTimeoutError):
+                load()
+            assert query.call_count == expected_calls
+            if query_kind == "discovery":
+                warning = cache.consume_error_for_warning(str(tmp_path))
+                assert (warning is not None) == (now == 0)
 
-        def factory():
-            outcome = next(outcomes)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return outcome
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", factory)
-        assert cache.consume_error_for_warning("/ws") is not None
-
-        # When: evicted, retried, and this time it succeeds
-        cache.evict_retryable_errors()
-        assert cache.get_or_build("/ws", factory) is manager
-
-        # And: a config/workspace change clears the cache, then the
-        # workspace fails again later, for a new reason
-        cache.clear()
-
-        def failing_again():
-            raise BazelQueryError("Bazel command failed", returncode=1)
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_again)
-
-        # Then: the new, distinct failure warns again
-        assert cache.consume_error_for_warning("/ws") is not None
-
+        now = 15
+        first = load()
+        assert load() == first
+        assert query.call_count == 5
 
 class TestCollectFilesForTarget:
     """`BazelTargetManager._collect_files_for_target` — recursive DFS,

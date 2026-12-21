@@ -545,7 +545,7 @@ class TestBazelManagerCache:
         release.set()
         builder_thread.join(timeout=5)
 
-    def test_consume_error_for_warning_fires_once_per_entry(self):
+    def test_consume_error_for_warning_fires_once_until_parse_all(self):
         """The cached error is returned the first time it's observed for a
         given cache_key, ``None`` on every later call — the mechanism
         ``resolve_bazel_manager`` uses to show exactly one popup per
@@ -567,8 +567,13 @@ class TestBazelManagerCache:
         assert cache.consume_error_for_warning("/ws") is None
         assert cache.consume_error_for_warning("/unknown-ws") is None
 
-        # And: clear() resets it, so a fixed setup's next failure warns again
+        # An ordinary refresh does not repeat the same warning.
         cache.clear()
+        with pytest.raises(BazelQueryError):
+            cache.get_or_build("/ws", failing_factory)
+        assert cache.consume_error_for_warning("/ws") is None
+
+        cache.clear(reset_scope_warnings=True)
         with pytest.raises(BazelQueryError):
             cache.get_or_build("/ws", failing_factory)
         assert cache.consume_error_for_warning("/ws") is not None

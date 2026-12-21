@@ -118,6 +118,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         self._trigger: threading.Event = threading.Event()
         self._stop: threading.Event = threading.Event()
         self._dirty_uris: set = set()
+        self._unbound_bazel_uris: set[str] = set()
         # scope_id -> last successfully-parsed input signature. Lets a scope
         # whose inputs are byte-identical to last cycle skip the expensive
         # re-parse (see _validate_scope). Only written after a successful
@@ -226,12 +227,15 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                         self._ls.store.remove_file(uri)
                         self._dirty_uris.discard(uri)
                         opened.discard(uri)
+                        self._unbound_bazel_uris.discard(uri)
 
             if reparse:
                 self._ls.bazel_cache.clear(reset_scope_warnings=parse_all)
                 opened = self._ls.fh.snapshot().keys()
                 self._dirty_uris.update(opened)
                 previous_diagnostics = self._published_diagnostic_uris()
+            else:
+                opened.update(self._unbound_bazel_uris)
 
             # Scope resolution can launch a Bazel query. Do not hold the
             # queue lock while the editor is still sending changes.
@@ -258,6 +262,13 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         for uri in uris:
             old_scope = ls.store.scope_id_for_uri(uri)
             scope_id = ls.uri_to_scope_id(uri)
+            if (
+                scope_id is None
+                and ls.get_config_for_uri(uri).parse_mode == ParseMode.BAZEL
+            ):
+                self._unbound_bazel_uris.add(uri)
+            else:
+                self._unbound_bazel_uris.discard(uri)
             if old_scope == scope_id:
                 continue
             if old_scope:
@@ -290,13 +301,6 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         independently. Scopes are created on-demand by did_open and destroyed
         when all files in the scope close.
         """
-        # Retry any transient Bazel failure (timeout, server lock, ...)
-        # fresh on every cycle — cheap (a dict scan, no I/O) — while a
-        # structural one (no Bazel workspace here, a real query/config
-        # error) stays negative-cached until an explicit bazel_cache.clear()
-        # (config/workspace-folder change, see the "reparse" branch above).
-        self._ls.bazel_cache.evict_retryable_errors()
-
         contexts_to_validate = self._ls.store.snapshot_contexts()
         if not contexts_to_validate:
             # No active contexts — nothing to parse

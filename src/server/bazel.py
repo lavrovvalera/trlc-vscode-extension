@@ -34,6 +34,7 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import TYPE_CHECKING, Callable, Dict, Hashable, List, Optional, Set
 
 from lsprotocol.types import MessageType, ShowMessageParams
@@ -92,6 +93,29 @@ class BazelQueryError(BazelUnavailable):
 
 class BazelTargetNotFoundError(BazelUnavailable):
     """The label resolved earlier but is no longer returned by Bazel."""
+
+
+class BazelTimeoutError(BazelQueryError):
+    """The Bazel subprocess exceeded its configured deadline."""
+
+
+@dataclass(frozen=True)
+class _QueryFailure:
+    error: BaseException
+    retry_at: float
+    retry_delay: float
+
+    @classmethod
+    def capture(
+        cls, error: BaseException, previous: Optional["_QueryFailure"]
+    ) -> "_QueryFailure":
+        if not _is_bazel_error_retryable(error):
+            return cls(error, float("inf"), 0)
+        delay = min(60, previous.retry_delay * 2) if previous else 1
+        return cls(error, monotonic() + delay, delay)
+
+    def can_retry(self) -> bool:
+        return monotonic() >= self.retry_at
 
 
 @dataclass(frozen=True)
@@ -343,7 +367,7 @@ class BazelClient:
                 env=env,
             )
         except subprocess.TimeoutExpired as e:
-            raise BazelQueryError(
+            raise BazelTimeoutError(
                 f"Bazel command timed out ({self.query_timeout_seconds} s)",
                 cmd=cmd,
             ) from e
@@ -502,9 +526,8 @@ def _list_attr_from_elem(rule_elem: ET.Element, attr_name: str) -> List[str]:
 class BazelTargetManager:
     """Maps Bazel target labels to their resolved parse-relevant file sets.
 
-    ``_lock`` (RLock) guards ``_targets``/``_file_to_targets``/
-    ``_resolved_closures`` dict reads and writes, so any already-built
-    manager's data is safe to read from either thread. First-build
+    ``_lock`` guards the target index. A separate lock serializes dependency
+    queries without blocking readers of the index. First-build
     serialization for a *fresh* manager is not this class's job — see
     :meth:`build_targets`.
     """
@@ -519,12 +542,14 @@ class BazelTargetManager:
         self._lock = threading.RLock()
         self._targets: Dict[str, BazelTargetFiles] = {}
         self._file_to_targets: Dict[str, List[str]] = {}
+        self._closure_lock = threading.Lock()
         #: label -> its full transitive parse-relevant file set, resolved
         #: lazily (one `bazel query deps()` call per label) and memoized by
         #: files_for_target. Separate from _targets/absolute_srcs,
         #: which build_targets() computes eagerly for every target purely
         #: to build the (local-only) file->target reverse mapping below.
         self._resolved_closures: Dict[str, BazelTargetClosure] = {}
+        self._closure_failures: Dict[str, _QueryFailure] = {}
 
     @property
     def discovery_warning(self) -> Optional[str]:
@@ -701,14 +726,23 @@ class BazelTargetManager:
         call, not every target in the workspace — and memoized per label
         until :meth:`invalidate`.
         """
-        with self._lock:
+        with self._closure_lock:
             cached = self._resolved_closures.get(target_label)
             if cached is not None:
-                return cached
-        closure = self._resolve_target_closure(target_label)
-        with self._lock:
+                return BazelTargetClosure(list(cached.files), cached.warning)
+            failure = self._closure_failures.get(target_label)
+            if failure is not None and not failure.can_retry():
+                raise failure.error
+            try:
+                closure = self._resolve_target_closure(target_label)
+            except BazelUnavailable as error:
+                self._closure_failures[target_label] = _QueryFailure.capture(
+                    error, failure
+                )
+                raise
+            self._closure_failures.pop(target_label, None)
             self._resolved_closures[target_label] = closure
-        return closure
+            return BazelTargetClosure(list(closure.files), closure.warning)
 
     def _resolve_target_closure(self, label: str) -> BazelTargetClosure:
         """Full parse-relevant file set for *label* via Bazel's own
@@ -739,7 +773,9 @@ class BazelTargetManager:
         with self._lock:
             self._targets = {}
             self._file_to_targets = {}
+        with self._closure_lock:
             self._resolved_closures = {}
+            self._closure_failures = {}
         LOGGER.info("TRLC target cache invalidated")
 
 
@@ -841,57 +877,44 @@ def resolve_bazel_manager(
         # this is the expected shape for a non-Bazel folder in a mixed
         # workspace, not a broken-Bazel condition.
         raise
-    except BazelUnavailable as e:
+    except BazelUnavailable:
         fresh_error = ls.bazel_cache.consume_error_for_warning(cache_key)
         if fresh_error is not None:
             LOGGER.warning(
                 "Bazel unavailable for %s: %s", folder_path, fresh_error
             )
+            action = (
+                "Bazel parsing will retry after a delay."
+                if _is_bazel_error_retryable(fresh_error)
+                else "Bazel parsing unavailable for this workspace until fixed "
+                "and reparsed."
+            )
             ls.window_show_message(
                 ShowMessageParams(
                     type=MessageType.Error,
-                    message=f"TRLC: {fresh_error}; Bazel parsing "
-                    "unavailable for this workspace until fixed and "
-                    "reparsed.",
+                    message=f"TRLC: {fresh_error}; {action}",
                 )
             )
-        raise e
+        raise
 
 
 def _is_bazel_error_retryable(error: BaseException) -> bool:
-    """True if *error* is a transient Bazel failure worth retrying on the
-    very next parse cycle, rather than staying negative-cached until an
-    explicit :meth:`BazelManagerCache.clear` (config/workspace-folder
-    change).
-
-    ``BazelWorkspaceNotFoundError`` is never retryable here: "no Bazel
-    workspace at this folder" is a stable fact about the folder (e.g. a
-    non-Bazel folder living alongside Bazel ones in a mixed workspace),
-    not a condition that clears up on its own — see
-    :func:`resolve_bazel_manager`. A ``BazelQueryError`` is retryable when
-    the subprocess never produced a real exit code at all (timeout,
-    missing executable, other OS error — ``returncode is None``, see
-    ``BazelClient._run_bazel``) or when Bazel's own exit code 32 says
-    another command holds the server lock
-    (https://bazel.build/run/scripts#exit-codes) — both are momentary.
-    Any other returncode (bad rule/BUILD-file/config error) reflects a
-    structural problem that won't fix itself between parse cycles.
-    """
-    if not isinstance(error, BazelQueryError):
-        return False
-    return error.returncode is None or error.returncode == 32
+    """Retry subprocess deadlines and Bazel's server-lock exit code."""
+    return isinstance(error, BazelTimeoutError) or (
+        isinstance(error, BazelQueryError) and error.returncode == 32
+    )
 
 
 # pylint: disable-next=too-few-public-methods  # data-only slot, not a service object
 class _CacheEntry:
     """One per-workspace slot in :class:`BazelManagerCache`."""
 
-    __slots__ = ("ready", "manager", "error", "stale")
+    __slots__ = ("ready", "manager", "failure", "stale")
 
     def __init__(self):
         self.ready = threading.Event()
         self.manager: Optional[BazelTargetManager] = None
-        self.error: Optional[BaseException] = None
+        self.failure: Optional[_QueryFailure] = None
         #: Set by clear() if this entry was still building when clear() ran
         #: (see BazelManagerCache.clear's docstring for why it isn't just
         #: dropped immediately like a finished entry would be).
@@ -908,10 +931,8 @@ class BazelManagerCache:
     becomes the builder; concurrent callers for the same workspace block on
     an Event until the build finishes.
 
-    A factory failure is *negative-cached*: the exception is stored and
-    re-raised to every subsequent caller until :meth:`clear`, so a broken
-    Bazel setup fails fast instead of re-running a long query on every
-    ``did_open``. Cleared on reparse/config change (see ParseEngine).
+    Failures are cached until graph refresh. Transient errors also allow
+    retry on demand after an exponentially increasing delay.
     """
 
     #: Fallback waiter timeout when the caller doesn't pass *wait_seconds*
@@ -924,17 +945,7 @@ class BazelManagerCache:
     def __init__(self):
         self._lock = threading.Lock()
         self._entries: Dict[Hashable, _CacheEntry] = {}
-        #: Cache keys a caller has already been shown a popup for. Deliber-
-        #: ately a separate, longer-lived set rather than a per-entry flag:
-        #: evict_retryable_errors() drops+rebuilds an entry on every retry
-        #: of a transient failure, and a *persistently* broken workspace
-        #: must still only warn once across all those rebuilds — not once
-        #: per retry. Only clear() resets it; that's also the only path
-        #: back to a fresh build once a workspace succeeds (a successful
-        #: manager stays cached until then), so a later, distinct failure
-        #: after a real recovery always follows a clear() anyway and warns
-        #: again correctly.
-        self._warned_keys: Set[Hashable] = set()
+        self._reported_errors: Dict[Hashable, str] = {}
         self._scope_warnings: Dict[str, str] = {}
 
     def update_scope_warning(self, scope_id: str, reason: Optional[str]) -> bool:
@@ -964,7 +975,10 @@ class BazelManagerCache:
         """
         with self._lock:
             entry = self._entries.get(cache_key)
-            is_builder = entry is None
+            previous = entry.failure if entry and entry.ready.is_set() else None
+            is_builder = entry is None or (
+                previous is not None and previous.can_retry()
+            )
             if is_builder:
                 entry = _CacheEntry()
                 self._entries[cache_key] = entry
@@ -972,25 +986,15 @@ class BazelManagerCache:
             try:
                 entry.manager = factory()
             except BaseException as e:
-                entry.error = e
+                entry.failure = _QueryFailure.capture(e, previous)
                 raise
             finally:
-                entry.ready.set()
-                if entry.stale:
-                    # clear() ran while this build was in flight and left
-                    # it in place rather than spawning a second concurrent
-                    # builder for the same workspace (see clear()'s
-                    # docstring) — now that it's done, evict it so the
-                    # *next* caller gets a properly fresh rebuild instead
-                    # of silently reusing data from before whatever
-                    # triggered the clear.
-                    with self._lock:
-                        # Only remove if still the current entry for this
-                        # key — a later clear()+rebuild cycle may already
-                        # have installed a newer one by the time this
-                        # builder re-acquires the lock.
-                        if self._entries.get(cache_key) is entry:
-                            del self._entries[cache_key]
+                with self._lock:
+                    if entry.stale:
+                        del self._entries[cache_key]
+                    elif entry.failure is None:
+                        self._reported_errors.pop(cache_key, None)
+                    entry.ready.set()
         elif not entry.ready.wait(
             wait_seconds
             if wait_seconds is not None
@@ -1000,8 +1004,8 @@ class BazelManagerCache:
                 "Timed out waiting for the Bazel manager build of "
                 f"{cache_key}"
             )
-        if entry.error is not None:
-            raise entry.error
+        if entry.failure is not None:
+            raise entry.failure.error
         return entry.manager
 
     def consume_error_for_warning(
@@ -1017,39 +1021,14 @@ class BazelManagerCache:
         """
         with self._lock:
             entry = self._entries.get(cache_key)
-            if (
-                entry is None
-                or entry.error is None
-                or cache_key in self._warned_keys
-            ):
+            if entry is None or entry.failure is None:
                 return None
-            self._warned_keys.add(cache_key)
-            return entry.error
-
-    def evict_retryable_errors(self) -> None:
-        """Drop negative-cached entries whose failure was transient (see
-        :func:`_is_bazel_error_retryable`), so the next :meth:`get_or_build`
-        call for that workspace retries ``bazel query`` instead of
-        continuing to serve a stale failure.
-
-        Intended to be called once per parse cycle (see
-        ``ParseEngine.validate``) — deliberately narrower than
-        :meth:`clear`: a structural failure (no Bazel workspace here at
-        all, or a real query/config error) must stay cached until an
-        explicit config/workspace-folder change, or every parse cycle
-        would re-attempt a filesystem walk / doomed query for no reason.
-        Entries still building are left alone.
-        """
-        with self._lock:
-            self._entries = {
-                key: entry
-                for key, entry in self._entries.items()
-                if not (
-                    entry.ready.is_set()
-                    and entry.error is not None
-                    and _is_bazel_error_retryable(entry.error)
-                )
-            }
+            error = entry.failure.error
+            reason = str(error)
+            if self._reported_errors.get(cache_key) == reason:
+                return None
+            self._reported_errors[cache_key] = reason
+            return error
 
     def clear(self, *, reset_scope_warnings: bool = False) -> None:
         """Drop cached managers (including negative-cached failures) so the
@@ -1073,6 +1052,6 @@ class BazelManagerCache:
                 entry.stale = True
                 still_building[cache_key] = entry
             self._entries = still_building
-            self._warned_keys.clear()
             if reset_scope_warnings:
                 self._scope_warnings.clear()
+                self._reported_errors.clear()
