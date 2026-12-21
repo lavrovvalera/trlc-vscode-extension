@@ -802,7 +802,7 @@ the server, independent of the grammar.
 | `workspace/didChangeConfiguration` | `lifecycle.py` | Reloads settings; triggers full reparse |
 | `workspace/didChangeWorkspaceFolders` | `lifecycle.py` | Invalidates all contexts; queues reparse |
 | `shutdown` | `lifecycle.py` | Stops the parse worker (joined, not killed) — see [Concurrency](#concurrency) |
-| `textDocument/completion` | `completion.py` | Uses `context.snapshot().vsm.stab` for symbol lookup |
+| `textDocument/completion` | `completion.py` | Uses scope-local symbols; assignment completion combines live tokens with TRLC value parsing to identify field positions in incomplete records |
 | `textDocument/hover` | `hover.py` | Fetches symbol from context; returns `description` |
 | `textDocument/typeDefinition` | `navigation.py` | Jumps to entity declaration |
 | `textDocument/references` | `navigation.py` | Scope-local reference lookup, via `ReferenceResolver` |

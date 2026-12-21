@@ -39,6 +39,10 @@ from ..token_utils import (
     path_from_uri,
     resolve_scope_context,
 )
+from .assignment_completion import (
+    field_assignment_items,
+    find_enclosing_brace_index,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -61,25 +65,6 @@ def _token_index(tokens, target) -> Optional[int]:
 # field are almost always resolvable even while the file has an unrelated or
 # still in-progress syntax error elsewhere.
 # ---------------------------------------------------------------------------
-
-
-def _find_enclosing_brace_index(tokens, from_index) -> Optional[int]:
-    """Return the index of the nearest unclosed ``{`` at/before *from_index*.
-
-    Record object bodies are the only ``{...}`` construct in a ``.trlc``
-    file and are never nested, so a simple depth counter over ``{``/``}``
-    (skipping any fully-closed prior record object) is enough.
-    """
-    depth = 0
-    for i in range(from_index, -1, -1):
-        kind = tokens[i].kind
-        if kind == "C_KET":
-            depth += 1
-        elif kind == "C_BRA":
-            if depth == 0:
-                return i
-            depth -= 1
-    return None
 
 
 def _resolve_record_type_before_brace(tokens, brace_i, symbols, cur_pkg):
@@ -140,7 +125,7 @@ def _resolve_expected_type(tokens, target_index, symbols, cur_pkg):
     """
     if target_index is None:
         return None
-    brace_i = _find_enclosing_brace_index(tokens, target_index)
+    brace_i = find_enclosing_brace_index(tokens, target_index)
     if brace_i is None:
         return None
     record_type = _resolve_record_type_before_brace(
@@ -458,7 +443,9 @@ def register(server: "ServerProtocol") -> None:
         """
         uri = params.text_document.uri
         file_path = path_from_uri(uri)
-        trigger_char = params.context.trigger_character
+        trigger_char = (
+            params.context.trigger_character if params.context else None
+        )
         items: List[CompletionItem] = []
 
         resolved_inputs = _resolve_completion_inputs(
@@ -467,6 +454,18 @@ def register(server: "ServerProtocol") -> None:
         if resolved_inputs is None:
             return CompletionList(is_incomplete=False, items=items)
         symbols, tokens, cur_pkg = resolved_inputs
+
+        if trigger_char is None and file_path.endswith(".trlc"):
+            return CompletionList(
+                is_incomplete=False,
+                items=field_assignment_items(
+                    tokens,
+                    symbols,
+                    ls.workspace,
+                    uri,
+                    params.position,
+                ),
+            )
 
         tok, pre_tok, tok_index = _locate_cursor_token(
             tokens, params.position.line, params.position.character

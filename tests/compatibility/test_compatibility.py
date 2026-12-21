@@ -140,3 +140,32 @@ async def test_language_server_compatibility(
         assert rsl_has_errors, messages
     else:
         assert not rsl_has_errors and not trlc_has_errors, messages
+
+
+@pytest.mark.parametrize("workspace", ["common"], indirect=True)
+@pytest.mark.asyncio
+async def test_assignment_completion_with_common_schema(
+    client: LanguageClient, workspace: Path
+) -> None:
+    rsl_path = workspace / "types.rsl"
+    trlc_uri = uri_from_file(str(workspace / "sample.trlc"))
+    _open_document(
+        client,
+        uri_from_file(str(rsl_path)),
+        rsl_path.read_text(encoding="utf-8"),
+    )
+    _open_document(
+        client, trlc_uri, "package Compatibility\nHolder draft {\n    "
+    )
+    await _wait_for_diagnostics(client, trlc_uri)
+
+    result = await client.text_document_completion_async(
+        types.CompletionParams(
+            text_document=types.TextDocumentIdentifier(uri=trlc_uri),
+            position=types.Position(line=2, character=4),
+        )
+    )
+    assert isinstance(result, types.CompletionList)
+    assert [(item.label, item.detail) for item in result.items] == [
+        ("item", "Required")
+    ]

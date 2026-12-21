@@ -31,7 +31,8 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+from urllib.parse import unquote
 
 import trlc.ast
 import trlc.errors
@@ -41,6 +42,9 @@ from pygls.uris import from_fs_path, to_fs_path
 from pygls.workspace.position_codec import PositionCodec
 
 from .parse_guard import ensure_parsed, normalize_fs_path
+
+if TYPE_CHECKING:
+    from .server_protocol import WorkspaceProtocol
 
 LOGGER = logging.getLogger(__name__)
 _LINE_BREAK = re.compile(r"\r\n|[\r\n]")
@@ -337,6 +341,31 @@ def _ast_tokens_are_stale(parsed, ls, uri: str) -> bool:
     return parsed.lexer.content != live_source
 
 
+def open_source_has_changed(
+    workspace: "WorkspaceProtocol", location: trlc.errors.Location
+) -> bool:
+    """Check a parsed declaration against its open editor buffer, if any."""
+    if not isinstance(location, trlc.lexer.Source_Reference):
+        return False
+    doc = workspace.text_documents.get(
+        unquote(uri_from_file(location.file_name))
+    )
+    return doc is not None and doc.source != location.lexer.content
+
+
+def _resolve_tokens(ls, uri: str, parsed) -> Optional[ResolvedTokens]:
+    if (
+        parsed is not None
+        and parsed.lexer.tokens
+        and not _ast_tokens_are_stale(parsed, ls, uri)
+    ):
+        return ResolvedTokens(tokens=parsed.lexer.tokens, ast_available=True)
+    tokens = lex_fallback(uri, ls)
+    return (
+        ResolvedTokens(tokens=tokens, ast_available=False) if tokens else None
+    )
+
+
 def resolve_document_tokens(
     ls, uri: str, file_path: str
 ) -> Optional[ResolvedTokens]:
@@ -354,22 +383,12 @@ def resolve_document_tokens(
     for this uri either).
     """
     context = ls.get_context_for_uri(uri)
-    if context is not None:
-        parsed = context.snapshot().vsm.all_files.get(
-            normalize_fs_path(file_path)
-        )
-        if (
-            parsed is not None
-            and parsed.lexer.tokens
-            and not _ast_tokens_are_stale(parsed, ls, uri)
-        ):
-            return ResolvedTokens(
-                tokens=parsed.lexer.tokens, ast_available=True
-            )
-    tokens = lex_fallback(uri, ls)
-    if not tokens:
-        return None
-    return ResolvedTokens(tokens=tokens, ast_available=False)
+    parsed = (
+        context.snapshot().vsm.all_files.get(normalize_fs_path(file_path))
+        if context is not None
+        else None
+    )
+    return _resolve_tokens(ls, uri, parsed)
 
 
 def lookup_by_name(table, name: Optional[str], required_type):
@@ -409,22 +428,21 @@ def package_name_from_tokens(tokens: list) -> Optional[str]:
 def resolve_scope_context(ls, uri: str, file_path: str):
     """Return ``(ResolvedTokens, symbols, cur_pkg)`` for *uri*, or ``None``.
 
-    Shared by completion and hover: wraps :func:`resolve_document_tokens`
-    with the symbol-table/current-package lookup every fallback-aware
-    resolver needs. Prefers the last full parse's ``cu.package``; on the
-    lex-only fallback path, derives the package from the raw token stream
-    via :func:`package_name_from_tokens` instead.
+    Shared by completion and hover. Resolves tokens and symbols from the
+    same parse generation. Prefers the last full parse's ``cu.package``;
+    with lex-only tokens, derives the package name from the raw stream.
     """
-    resolved = resolve_document_tokens(ls, uri, file_path)
-    if resolved is None:
-        return None
     context = ls.get_context_for_uri(uri)
     if context is None:
         return None
     vsm = context.snapshot().vsm
+    parsed = vsm.all_files.get(normalize_fs_path(file_path))
+    resolved = _resolve_tokens(ls, uri, parsed)
+    if resolved is None:
+        return None
     symbols = vsm.stab
-    if resolved.ast_available:
-        cur_pkg = vsm.all_files[normalize_fs_path(file_path)].cu.package
+    if resolved.ast_available and parsed is not None:
+        cur_pkg = parsed.cu.package
     else:
         cur_pkg = lookup_by_name(
             symbols,

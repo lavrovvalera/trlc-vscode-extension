@@ -14,7 +14,12 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   formal verification (see `Trlc Server: Verify` below), shown as
   underlines and in the Problems panel.
 - **Auto-completion** — suggests known symbols (types, records, etc.) as
-  you type.
+  you type. In a `.trlc` record body, run **Trigger Suggest** (`Ctrl+Space`
+  by default) where a field assignment can start. Suggestions include missing
+  local and inherited fields, identify required and optional fields, and insert
+  `name = value` with `value` selected for editing. Already assigned and frozen
+  fields are omitted. Field suggestions do not appear inside values and may
+  pause while edits to the record's schema are being parsed.
 - **Hover** — hover over a field name (for example, `count` in `count = 2`)
   to see its declared type, whether it is optional, and any documentation
   from the schema. This also works for inherited fields. If the server

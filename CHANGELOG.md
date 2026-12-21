@@ -8,6 +8,7 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Complete missing local and inherited record fields with assignment snippets.
 - Show declared types, optionality, and schema documentation on field hover.
 - Added native workspace symbol search for TRLC records by name or qualified name.
 - Added native Outline, breadcrumbs, and Go to Symbol for TRLC records and
