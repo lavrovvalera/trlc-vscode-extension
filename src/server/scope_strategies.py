@@ -462,7 +462,13 @@ class BazelScopeStrategy:
         # be the slow one, depending on what's already cached.
         with report_bazel_query_progress(ls):
             try:
-                manager = resolve_bazel_manager(ls, folder_path, config)
+                folder_uri, _ = decode_scope_id(scope_id)
+                workspace_folder = (
+                    path_from_uri(folder_uri) if folder_uri else None
+                )
+                manager = resolve_bazel_manager(
+                    ls, folder_path, config, workspace_folder
+                )
             except BazelWorkspaceNotFoundError:
                 DirectoryScopeStrategy().discover(
                     vsm, folder_path, config, ls, scope_id

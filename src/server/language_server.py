@@ -191,14 +191,13 @@ class TrlcLanguageServer(LanguageServer):
         """
         file_path = path_from_uri(uri)
         config = self.get_config_for_uri(uri)
-        # Folder, not the file itself: BazelScopeStrategy.discover()
-        # derives its own folder_path the same way (dirname of the
-        # triggering file — see BazelScopeStrategy.scope_root), so both
-        # resolution paths land on the same resolve_bazel_manager cache
-        # entry/popup for a given location instead of silently diverging.
+        folder_uri = folder_for_uri(uri, self.workspace.folders)
+        workspace_folder = path_from_uri(folder_uri) if folder_uri else None
         folder_path = os.path.dirname(file_path)
         with report_bazel_query_progress(self):
-            manager = resolve_bazel_manager(self, folder_path, config)
+            manager = resolve_bazel_manager(
+                self, folder_path, config, workspace_folder
+            )
             labels = manager.targets_for_file(file_path)
         if not labels:
             return None

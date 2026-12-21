@@ -34,7 +34,7 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Callable, Dict, Hashable, List, Optional, Set
 
 from lsprotocol.types import MessageType, ShowMessageParams
 
@@ -168,17 +168,30 @@ class BazelClient:
         return base
 
     @staticmethod
-    def find_bazel_workspace(file_path: str) -> Optional[str]:
-        """Walk up from file_path and return the nearest workspace root."""
+    def find_bazel_workspace(
+        file_path: str, workspace_folder: Optional[str] = None
+    ) -> Optional[str]:
+        """Prefer the editor folder's enclosing root over a nested module."""
+        if workspace_folder:
+            outer = BazelClient.find_bazel_workspace(workspace_folder)
+            if outer is not None:
+                return outer
+
+        boundary = (
+            os.path.abspath(workspace_folder) if workspace_folder else None
+        )
         current = os.path.abspath(file_path)
-        while True:
+        outer = None
+        while current != boundary:
             if BazelClient._is_dir_bazel_workspace(current):
-                return current
+                if boundary is None:
+                    return current
+                outer = current
             parent = os.path.dirname(current)
             if parent == current:  # filesystem root
                 break
             current = parent
-        return None
+        return outer
 
     def is_bazel_workspace(self) -> bool:
         """Return True if workspace_root contains Bazel workspace markers."""
@@ -713,7 +726,10 @@ def build_target_manager(
 
 
 def resolve_bazel_manager(
-    ls: "ServerProtocol", folder_path: str, config: ServerConfig
+    ls: "ServerProtocol",
+    folder_path: str,
+    config: ServerConfig,
+    workspace_folder: Optional[str] = None,
 ) -> BazelTargetManager:
     """Single entry point for turning *folder_path* into a built
     :class:`BazelTargetManager`, or raising :class:`BazelUnavailable`.
@@ -742,13 +758,21 @@ def resolve_bazel_manager(
     # same single popup + no-fallback path as every other failure kind,
     # not bypass it as a raw, unlabelled exception.
     try:
-        bazel_ws = BazelClient.find_bazel_workspace(folder_path)
+        bazel_ws = BazelClient.find_bazel_workspace(
+            folder_path, workspace_folder
+        )
         lookup_error: Optional[BaseException] = None
     except Exception as e:  # pylint: disable=broad-exception-caught  # unified unavailable boundary — see factory() below
         LOGGER.exception("Bazel workspace lookup failed for %s", folder_path)
         bazel_ws = None
         lookup_error = e
-    cache_key = bazel_ws or folder_path
+    cache_key = (
+        bazel_ws or folder_path,
+        config.bazel_executable,
+        tuple(config.bazel_rule_classes),
+        config.bazel_use_shared_server,
+        config.bazel_query_timeout_seconds,
+    )
 
     def factory() -> BazelTargetManager:
         if lookup_error is not None:
@@ -858,7 +882,7 @@ class BazelManagerCache:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._entries: Dict[str, _CacheEntry] = {}
+        self._entries: Dict[Hashable, _CacheEntry] = {}
         #: Cache keys a caller has already been shown a popup for. Deliber-
         #: ately a separate, longer-lived set rather than a per-entry flag:
         #: evict_retryable_errors() drops+rebuilds an entry on every retry
@@ -869,15 +893,15 @@ class BazelManagerCache:
         #: manager stays cached until then), so a later, distinct failure
         #: after a real recovery always follows a clear() anyway and warns
         #: again correctly.
-        self._warned_keys: Set[str] = set()
+        self._warned_keys: Set[Hashable] = set()
 
     def get_or_build(
         self,
-        workspace_root: str,
+        cache_key: Hashable,
         factory: Callable[[], BazelTargetManager],
         wait_seconds: Optional[float] = None,
     ) -> BazelTargetManager:
-        """Return the cached manager for *workspace_root*, building it via
+        """Return the cached manager for *cache_key*, building it via
         *factory* (outside the lock) if this is the first caller.
 
         *wait_seconds* bounds how long a non-builder caller waits for the
@@ -886,11 +910,11 @@ class BazelManagerCache:
         never gives up before the builder itself would have timed out.
         """
         with self._lock:
-            entry = self._entries.get(workspace_root)
+            entry = self._entries.get(cache_key)
             is_builder = entry is None
             if is_builder:
                 entry = _CacheEntry()
-                self._entries[workspace_root] = entry
+                self._entries[cache_key] = entry
         if is_builder:
             try:
                 entry.manager = factory()
@@ -912,8 +936,8 @@ class BazelManagerCache:
                         # key — a later clear()+rebuild cycle may already
                         # have installed a newer one by the time this
                         # builder re-acquires the lock.
-                        if self._entries.get(workspace_root) is entry:
-                            del self._entries[workspace_root]
+                        if self._entries.get(cache_key) is entry:
+                            del self._entries[cache_key]
         elif not entry.ready.wait(
             wait_seconds
             if wait_seconds is not None
@@ -921,14 +945,14 @@ class BazelManagerCache:
         ):
             raise BazelQueryError(
                 "Timed out waiting for the Bazel manager build of "
-                f"{workspace_root}"
+                f"{cache_key}"
             )
         if entry.error is not None:
             raise entry.error
         return entry.manager
 
     def consume_error_for_warning(
-        self, cache_key: str
+        self, cache_key: Hashable
     ) -> Optional[BaseException]:
         """Return *cache_key*'s cached error the first time it's observed,
         ``None`` on every later call (or if there is no cached error yet).
@@ -990,10 +1014,10 @@ class BazelManagerCache:
         """
         with self._lock:
             still_building = {}
-            for workspace_root, entry in self._entries.items():
+            for cache_key, entry in self._entries.items():
                 if entry.ready.is_set():
                     continue
                 entry.stale = True
-                still_building[workspace_root] = entry
+                still_building[cache_key] = entry
             self._entries = still_building
             self._warned_keys.clear()

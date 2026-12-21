@@ -28,6 +28,7 @@ The ``bazel`` binary itself is never invoked — the boundary is stubbed.
 
 # pylint: disable=missing-class-docstring,missing-function-docstring,protected-access
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -87,6 +88,32 @@ class TestResolveBazelManager:
             with pytest.raises(BazelWorkspaceNotFoundError):
                 resolve_bazel_manager(ls, str(tmp_path), ServerConfig())
         assert not ls.shown_messages
+
+    @pytest.mark.parametrize(
+        "setting,value",
+        [
+            ("bazel_executable", "bazelisk"),
+            ("bazel_rule_classes", ("custom_trlc",)),
+            ("bazel_use_shared_server", True),
+            ("bazel_query_timeout_seconds", 90),
+        ],
+    )
+    def test_shared_bazel_root_keeps_folder_discovery_settings_separate(
+        self, tmp_path, setting, value
+    ):
+        (tmp_path / "MODULE.bazel").touch()
+        ls = _ls_stub()
+        first = ServerConfig()
+        second = replace(first, **{setting: value})
+        with patch(
+            "server.bazel.build_target_manager", side_effect=[object(), object()]
+        ) as build:
+            one = resolve_bazel_manager(ls, str(tmp_path / "one"), first)
+            two = resolve_bazel_manager(ls, str(tmp_path / "two"), second)
+            assert resolve_bazel_manager(ls, str(tmp_path / "one"), first) is one
+            assert resolve_bazel_manager(ls, str(tmp_path / "two"), second) is two
+        assert one is not two
+        assert build.call_count == 2
 
     def test_query_failure_raises_and_warns_once(self, tmp_path):
         (tmp_path / "WORKSPACE").write_text("")
