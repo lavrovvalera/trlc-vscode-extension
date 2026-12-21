@@ -134,7 +134,10 @@ class TestResolveBazelTarget:
                     TrlcLanguageServer._resolve_bazel_target(server, uri)
                     == "//:requirements"
                 )
-        build.assert_called_once_with(str(tmp_path), ServerConfig())
+        build.assert_called_once()
+        root, config = build.call_args.args
+        assert tmp_path.samefile(root)
+        assert config == ServerConfig()
 
     def test_no_bazel_workspace_raises_without_building_manager(
         self, tmp_path

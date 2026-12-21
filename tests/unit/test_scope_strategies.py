@@ -668,7 +668,7 @@ class TestBazelUnavailablePopupNoFallback:
                 strategy.discover(
                     vsm, str(tmp_path), self._config(), fake_ls, scope_id
                 )
-                assert str(source) in vsm.registered_files
+                assert source.as_posix() in vsm.registered_files
                 assert query.call_count == 2
             else:
                 with pytest.raises(BazelUnavailable, match="partial results"):
