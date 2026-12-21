@@ -47,11 +47,16 @@ import trlc.trlc
 from lsprotocol.types import (
     TEXT_DOCUMENT_COMPLETION,
     CompletionContext,
+    CompletionItemKind,
     CompletionParams,
     CompletionTriggerKind,
+    InsertTextFormat,
     Position,
+    Range,
     TextDocumentIdentifier,
+    TextEdit,
 )
+from pygls.workspace import TextDocument
 
 from server.handlers import completion as comp_mod
 from server.parse_context import ParseContext, ParseResult
@@ -297,6 +302,162 @@ def _parse_files(files: dict, tmp_dir):
         pass
 
     return sm.stab, sm.all_files, abs_paths
+
+
+@pytest.fixture(scope="module")
+def assignment_parse(tmp_path_factory):
+    schema = """\
+package Forms
+
+enum Mode {
+    On
+    Off
+}
+
+tuple Version {
+    number Integer
+    separator rev
+    patch optional Integer
+}
+
+type Parent {
+    inherited Integer
+    locked Integer
+    freeze locked = 3
+}
+
+type Form extends Parent {
+    count Integer
+    note optional String
+    review optional Boolean
+    version optional Version
+    values optional Integer [0 .. *]
+    mode optional Mode
+    defaulted Integer = 10
+}
+"""
+    sample = (
+        "package Forms\nForm item {\n    inherited = 2\n    count = 1\n}\n"
+    )
+    return _parse_files(
+        {"forms.rsl": schema, "sample.trlc": sample},
+        tmp_path_factory.mktemp("assignment_parse"),
+    )
+
+
+@pytest.fixture
+def complete_assignment(assignment_parse, fake_ls, comp_fn):
+    stab, all_files, paths = assignment_parse
+    uri = uri_from_file(paths["sample.trlc"])
+
+    def complete(body: str, *, missing_context: bool = False):
+        before, after = f"package Forms\n{body}".split("|", maxsplit=1)
+        fake_ls.open_scope(
+            "assignment", uri, before + after, FakeVSM(stab, all_files)
+        )
+        document = TextDocument(uri, source=before + after)
+        fake_ls.workspace.get_text_document.side_effect = lambda _uri: document
+        line = before.count("\n")
+        col = document.position_codec.client_num_units(
+            before.rsplit("\n", 1)[-1]
+        )
+        params = _params(uri, line, col)
+        if missing_context:
+            params.context = None
+        return comp_fn(fake_ls, params).items
+
+    return complete
+
+
+class TestAssignmentCompletion:
+    def test_incomplete_record_offers_inherited_and_local_missing_fields(
+        self, complete_assignment
+    ):
+        items = {
+            item.label: item
+            for item in complete_assignment(
+                'section "Forms" {\nForm /* type */ item {\n    |\n    count = 1'
+            )
+        }
+
+        assert set(items) == {
+            "inherited",
+            "note",
+            "review",
+            "version",
+            "values",
+            "mode",
+            "defaulted",
+        }
+        assert items["inherited"].detail == "Required"
+        assert items["note"].detail == "Optional"
+        assert items["defaulted"].detail == "Has default"
+        assert items["inherited"].sort_text < items["note"].sort_text
+        assert items["inherited"].kind == CompletionItemKind.Field
+        assert (
+            items["inherited"].insert_text_format == InsertTextFormat.Snippet
+        )
+        position = Position(3, 4)
+        assert items["inherited"].text_edit == TextEdit(
+            Range(position, position), "inherited = ${1:value}"
+        )
+
+    def test_complete_record_offers_remaining_optional_fields(
+        self, complete_assignment
+    ):
+        items = complete_assignment(
+            "Form item {\n    inherited = 2\n    count = 1\n|}\n"
+        )
+        assert {item.label for item in items} == {
+            "note",
+            "review",
+            "version",
+            "values",
+            "mode",
+            "defaulted",
+        }
+
+    def test_replaces_partial_name_after_complete_value(
+        self, complete_assignment
+    ):
+        items = complete_assignment(
+            'Form item { note = "\U0001f680" /* gap */ co|u\n    inherited = 2\n}',
+            missing_context=True,
+        )
+        item = next(item for item in items if item.label == "count")
+        assert item.text_edit == TextEdit(
+            Range(Position(1, 34), Position(1, 37)), "count = ${1:value}"
+        )
+        assert not {"note", "inherited", "locked"} & {
+            item.label for item in items
+        }
+
+    def test_completed_tuple_does_not_hide_matching_field_prefix(
+        self, complete_assignment
+    ):
+        items = complete_assignment(
+            "Form item {\n    version = 1 rev 2\n    re|"
+        )
+        assert "review" in {item.label for item in items}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Form item {\n    count =\n    |",
+            "Form item {\n    values = [\n        1,\n        |\n    ]",
+            "Form item {\n    mode = On\n    |",
+            "Form item {\n    version = 1 re|",
+            'Form item {\n    note = """first line\nmiddle |of the string\nlast"""',
+            "Form item {\n    // comment|",
+            "Form item {\n    cou|nt /* existing */ = 1",
+            'section "Forms" {\n    |',
+            "Form outer {\nForm inner {\n    |",
+        ],
+    )
+    def test_does_not_offer_fields_at_non_assignment_sites(
+        self, complete_assignment, body
+    ):
+        assert complete_assignment(body) == []
 
 
 @pytest.fixture(scope="module")

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Mapping, Protocol
 
+from lsprotocol.types import Position
 from pygls.workspace.position_codec import PositionCodec
 
 from .bazel import BazelManagerCache
@@ -49,10 +50,17 @@ from .server_config import ServerConfig
 __all__ = ["ServerProtocol"]
 
 
-class TextDocumentProtocol(Protocol):  # pylint: disable=too-few-public-methods  # structural Protocol interface, one attribute by design
+class TextDocumentProtocol(Protocol):  # pylint: disable=too-few-public-methods
     """The subset of pygls's ``TextDocument`` handlers actually read."""
 
     source: str
+
+    @property
+    def position_codec(self) -> PositionCodec:
+        """Encoding negotiated with the LSP client."""
+
+    def offset_at_position(self, client_position: Position) -> int:
+        """Return the source offset for a client position."""
 
 
 class WorkspaceProtocol(Protocol):  # pylint: disable=too-few-public-methods  # structural Protocol interface, one method by design
