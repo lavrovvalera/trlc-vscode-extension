@@ -17,15 +17,20 @@
 # You should have received a copy of the GNU General Public License
 # along with TRLC. If not, see <https://www.gnu.org/licenses/>.
 # *******************************************************************************
-"""Unit tests for trlc_lsp.parse_engine._diagnostics_changed."""
+"""Unit tests for the parse engine."""
 
 # pylint: disable=missing-class-docstring,missing-function-docstring
 # Test classes are thin scenario groupings; each test method documents
 # its own scenario via a Given/When/Then docstring or inline comment.
+# pylint: disable=protected-access  # verify the configured source-manager constructor argument
 
+from unittest.mock import MagicMock
+
+import pytest
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
 
-from server.parse_engine import _diagnostics_changed
+from server.parse_engine import ParseEngine, _diagnostics_changed
+from server.server_config import ParseMode, ServerConfig
 
 
 def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
@@ -33,6 +38,34 @@ def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
     pos = Position(line=line, character=col)
     rng = Range(start=pos, end=Position(line=line, character=col + 1))
     return Diagnostic(range=rng, message=message, severity=severity)
+
+
+@pytest.mark.parametrize("parse_mode", list(ParseMode))
+@pytest.mark.parametrize("verify_mode", [False, True])
+def test_source_manager_receives_verify_setting_for_every_parse_mode(
+    parse_mode, verify_mode
+):
+    ls = MagicMock()
+    config = ServerConfig(parse_mode=parse_mode, verify_mode=verify_mode)
+    ls.get_config_for_uri.return_value = config
+    factory = MagicMock()
+    vmh = MagicMock()
+    engine = ParseEngine(
+        ls,
+        message_handler_factory=lambda: vmh,
+        vsm_factory=factory,
+    )
+
+    _, _, actual_config = engine._create_vsm("file:///sample.rsl")
+
+    factory.assert_called_once_with(
+        vmh,
+        ls.fh,
+        ls,
+        verify_mode=verify_mode,
+        exclude_patterns=(),
+    )
+    assert actual_config is config
 
 
 class TestDiagnosticsChanged:
