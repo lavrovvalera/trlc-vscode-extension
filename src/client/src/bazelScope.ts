@@ -40,6 +40,10 @@ const OUTCOME_TEXT = {
     success: "Bazel query succeeded",
 };
 
+export function describeBazelOutcome(outcome: keyof typeof OUTCOME_TEXT): string {
+    return OUTCOME_TEXT[outcome];
+}
+
 export interface BazelScopeInfo {
     root: string | null;
     outcome: keyof typeof OUTCOME_TEXT;
@@ -59,7 +63,7 @@ export function formatBazelScope(uri: string, info: BazelScopeInfo): string {
     const lines = [
         `TRLC Bazel scope: ${uri}`,
         `Bazel root: ${info.root ?? "(none)"}`,
-        `Last query: ${OUTCOME_TEXT[info.outcome]}`,
+        `Last query: ${describeBazelOutcome(info.outcome)}`,
         `Selected owner: ${info.selectedOwner ?? "(none)"}`,
         `Published owner: ${info.publishedOwner ?? "(none)"}`,
         `Saved choice: ${info.preferredOwner ?? "(automatic)"}`,

@@ -31,10 +31,15 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   `repo` parse mode, see below).
 - **Rename Symbol** — rename a symbol and update every usage (also
   requires `repo` parse mode for a workspace-wide rename).
-- **Scope status bar** — shows whether the active file's parse scope is
-  up to date. After parsing, its tooltip reports the Verify setting used
-  for the displayed diagnostics. Click it to see and open files in that
-  scope (same as **TRLC: Show Files In Scope** below).
+- **Scope status bar** — a check means a parse scope was published for
+  the active file; a slash-circle means no scope was published, and a
+  warning marks a fallback. A `1/2` suffix means the current Bazel owner is
+  the first of two eligible owners. These states do not indicate whether
+  TRLC found errors; use the Problems panel for diagnostics. Click the
+  item to see the source and origin, workspace or Bazel root, selected
+  owner, query outcome, and files in scope. `.rsl` files are marked as
+  schemas and can be opened from the list. The details view also links to
+  source selection, the full file list, and the Bazel explanation.
 
 ### Outline and breadcrumbs
 
@@ -140,7 +145,7 @@ the prompt.
 ## Configuring Parse Mode
 
 Use **TRLC: Select Scope Source…** from the Command Palette, or click the
-TRLC status bar item. The picker offers **Automatic (recommended)**,
+TRLC status bar item to inspect the active scope. The picker offers **Automatic (recommended)**,
 available Bazel owners, and the `repo`, `directory`, and `workspace` sources.
 Choosing an owner affects only the active file; choosing a source affects its
 workspace folder. **Reset to automatic** forgets that folder's source choice
@@ -182,7 +187,8 @@ See [All Settings](#all-settings) for the setting descriptions.
   Owner choices survive reload in VS Code workspace state, not in
   `settings.json`. If a selected target is deleted or no longer owns the file,
   TRLC forgets the choice, uses the next eligible owner, and shows one notice.
-  The status bar shows `owner k of N` for the published parse.
+  The status bar shows `k/N` for the published parse only when there are
+  multiple eligible owners.
 - Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
   `WORKSPACE`, `WORKSPACE.bazel`, `MODULE.bazel`, `REPO.bazel`, and `.bzl`
   files) refresh discovery and can move open files into a different target
@@ -223,8 +229,8 @@ Available via `F1` / Command Palette:
 - **TRLC: Show Output** — open the "[pygls] TrlcLanguageServer" output
   channel (server/client logs and, if enabled, LSP wire trace).
 - **TRLC: Show Files In Scope** — list every file in the active file's
-  current parse scope; pick one to open it. Also reachable by clicking
-  the scope status bar item.
+  current parse scope; pick one to open it. The status bar details view also
+  lists these files and marks `.rsl` schema files.
 - **TRLC: Show Bazel Scope for Current File** — open the Output channel
   with the Bazel root, eligible and excluded owners, rule classes and macros,
   closure sizes, selected and published owners, and the last query outcome.

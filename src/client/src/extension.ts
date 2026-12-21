@@ -33,7 +33,8 @@
 
 import * as path from "path";
 import {
-    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, TextEditor, Uri, languages, window, workspace,
+    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItem, QuickPickItemKind, TextEditor, Uri, languages,
+    window, workspace,
 } from "vscode";
 import {
     LanguageClient,
@@ -45,7 +46,7 @@ import { createLogger, Logger } from "./log";
 import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
 import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
-import { toScopeFileItems } from "./statusBarFormat";
+import { scopeSourceName, scopeSourceOriginName, toScopeFileItems } from "./statusBarFormat";
 import {
     applyScopeSource,
     detectScopeSources,
@@ -60,6 +61,7 @@ import {
 } from "./scopeSource";
 import {
     BazelScopeInfo,
+    describeBazelOutcome,
     formatBazelScope,
     removeMissingBazelOwner,
     storeBazelOwner,
@@ -374,6 +376,116 @@ async function showFilesInScope(): Promise<void> {
     }
 }
 
+interface ScopeDetailsItem extends QuickPickItem {
+    action?: "source" | "files" | "bazel";
+    path?: string;
+}
+
+/** Shows the published scope details and lets the user open a listed file. */
+async function showScopeDetails(context: ExtensionContext, channel: LogOutputChannel): Promise<void> {
+    const editor = window.activeTextEditor;
+    if (!client || !editor || editor.document.languageId !== TRLC_LANGUAGE_ID) {
+        void window.showInformationMessage("TRLC: Open a .trlc/.rsl file to inspect its parse scope.");
+        return;
+    }
+
+    const uri = editor.document.uri.toString();
+    let status: ScopeStatus | null = null;
+    let files: string[] = [];
+    try {
+        [status, files] = await Promise.all([
+            client.sendRequest<ScopeStatus | null>(SCOPE_STATUS_METHOD, { uri }),
+            client.sendRequest<{ files: string[] } | null>(SCOPE_FILES_METHOD, { uri })
+                .then(response => response?.files ?? []),
+        ]);
+    } catch (error) {
+        void window.showWarningMessage(`TRLC: Could not fetch scope details: ${error}`);
+        return;
+    }
+
+    let bazel: BazelScopeInfo | undefined;
+    if (status?.parseMode === "bazel") {
+        try {
+            bazel = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri }) ?? undefined;
+        } catch (error) {
+            void window.showWarningMessage(`TRLC: Could not fetch Bazel scope details: ${error}`);
+        }
+    }
+
+    const folder = workspace.getWorkspaceFolder(editor.document.uri);
+    const source = status
+        ? `${scopeSourceName(status.parseMode)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`
+        : "No published parse scope";
+    const items: ScopeDetailsItem[] = [
+        {
+            label: status?.scopeId ? "Scope: parsed" : "Scope: not parsed",
+            kind: QuickPickItemKind.Separator,
+        },
+        {
+            label: `Source: ${source}`,
+            kind: QuickPickItemKind.Separator,
+        },
+        {
+            label: `${status?.parseMode === "bazel" ? "Bazel root" : "Workspace folder"}: `
+                + `${bazel?.root ?? folder?.uri.fsPath ?? "(not in a workspace folder)"}`,
+            kind: QuickPickItemKind.Separator,
+        },
+    ];
+    if (status?.bazelOwner || bazel?.selectedOwner || bazel?.publishedOwner) {
+        items.push({
+            label: `Bazel owner: ${status?.bazelOwner?.label ?? bazel?.publishedOwner ?? bazel?.selectedOwner ?? ""}`,
+            kind: QuickPickItemKind.Separator,
+        });
+    }
+    if (status) {
+        items.push({
+            label: `Parse summary: ${status.fileCount} files · ${status.errorCount} errors · ${status.warningCount} warnings`,
+            kind: QuickPickItemKind.Separator,
+        });
+    }
+    if (bazel) {
+        items.push({
+            label: `Last Bazel query: ${describeBazelOutcome(bazel.outcome)}`
+                + (bazel.detail ? ` — ${bazel.detail}` : ""),
+            kind: QuickPickItemKind.Separator,
+        });
+    }
+
+    items.push({ label: `Files in scope (${files.length})`, kind: QuickPickItemKind.Separator });
+    if (files.length === 0) {
+        items.push({ label: "No files are currently published in this scope" });
+    } else {
+        items.push(...toScopeFileItems(files).map(file => ({
+            ...file,
+            detail: file.path.toLowerCase().endsWith(".rsl") ? "Schema" : "TRLC input",
+        })));
+    }
+    items.push({ label: "Actions", kind: QuickPickItemKind.Separator });
+    items.push(
+        { label: "Change scope source…", action: "source" },
+        { label: "Show Files In Scope…", action: "files" },
+    );
+    if (status?.parseMode === "bazel") {
+        items.push({ label: "Explain Bazel scope…", action: "bazel" });
+    }
+
+    const picked = await window.showQuickPick(items, {
+        title: "TRLC Scope",
+        placeHolder: "Select a file to open, or choose a scope action",
+        matchOnDescription: true,
+    });
+    if (picked?.path) {
+        const document = await workspace.openTextDocument(picked.path);
+        await window.showTextDocument(document);
+    } else if (picked?.action === "source") {
+        await selectScopeSource(context, { uri });
+    } else if (picked?.action === "files") {
+        await showFilesInScope();
+    } else if (picked?.action === "bazel") {
+        await showBazelScope(channel);
+    }
+}
+
 function registerStatusBar(context: ExtensionContext, clickCommandId: string): void {
     statusBar = new TrlcStatusBarItem(clickCommandId);
     context.subscriptions.push(statusBar);
@@ -454,6 +566,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.subscriptions.push(
         commands.registerCommand("extension.showTrlcFilesInScope", showFilesInScope),
         commands.registerCommand("extension.showTrlcBazelScope", () => showBazelScope(channel)),
+        commands.registerCommand("extension.showTrlcScopeDetails", () => showScopeDetails(context, channel)),
         commands.registerCommand(
             "extension.selectTrlcScopeSource", (args?: ScopeSourceArgs) => selectScopeSource(context, args),
         )
@@ -492,7 +605,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
 
     // Created before client.start() so the middleware's handleWorkDoneProgress
     // (registered as part of client's options) always finds it set.
-    registerStatusBar(context, "extension.selectTrlcScopeSource");
+    registerStatusBar(context, "extension.showTrlcScopeDetails");
 
     try {
         await client.start();

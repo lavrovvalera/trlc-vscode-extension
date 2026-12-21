@@ -23,6 +23,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 - Added native editor folding for TRLC and RSL blocks and multiline literals.
 - Added native whole-document formatting for `.trlc` files, preserving comments
   and multiline strings.
+- Keep the status bar compact: show whether a parse scope was published, and
+  open scope details, selected owners, and schema files on click.
 
 ### Bug Fixes
 

@@ -191,24 +191,25 @@ function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
 }
 
 describe("formatStatusBarDisplay", () => {
-    it("shows the published source and how it was selected", () => {
+    it("keeps the status text compact and shows the published owner position", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
             parseMode: "bazel", scopeSourceOrigin: "auto", bazelOwner: { index: 1, count: 2, label: "//pkg:owner" },
         }));
-        assert.match(display.text, /Bazel \/\/pkg:owner · auto.*owner 1 of 2/);
-        assert.match(display.tooltip, /Scope source: auto/);
+        assert.strictEqual(display.text, "$(check) TRLC 1/2");
+        assert.match(display.tooltip, /Scope source: Bazel · automatic detection/);
+        assert.match(display.tooltip, /Bazel owner: \/\/pkg:owner/);
     });
-    it("shows the position and label of the published Bazel owner", () => {
+    it("hides the owner position when discovery found only one owner", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
-            parseMode: "bazel", bazelOwner: { index: 2, count: 3, label: "//pkg:other" },
+            parseMode: "bazel", bazelOwner: { index: 1, count: 1, label: "//pkg:only" },
         }));
-        assert.strictEqual(display.text, "$(check) TRLC: bazel · 3 files · owner 2 of 3");
-        assert.match(display.tooltip, /\/\/pkg:other \(owner 2 of 3\)/);
+        assert.strictEqual(display.text, "$(check) TRLC");
+        assert.match(display.tooltip, /\/\/pkg:only/);
     });
     it("shows a spinner and percentage while parsing", () => {
         const display = formatStatusBarDisplay({ active: true, percentage: 42 }, null);
 
-        assert.match(display.text, /^\$\(sync~spin\) TRLC: Parsing 42%$/);
+        assert.match(display.text, /^\$\(sync~spin\) TRLC 42%$/);
     });
 
     describe("Bazel owner workspace state", () => {
@@ -261,37 +262,21 @@ describe("formatStatusBarDisplay", () => {
     it("shows a spinner without a percentage when none is reported", () => {
         const display = formatStatusBarDisplay({ active: true }, null);
 
-        assert.strictEqual(display.text, "$(sync~spin) TRLC: Parsing");
+        assert.strictEqual(display.text, "$(sync~spin) TRLC");
     });
 
     it("reports 'no scope' when idle and the uri has no active scope", () => {
         const display = formatStatusBarDisplay({ active: false }, null);
 
-        assert.strictEqual(display.text, "$(circle-outline) TRLC: no scope");
+        assert.strictEqual(display.text, "$(circle-slash) TRLC");
+        assert.match(display.tooltip, /Not parsed/);
     });
 
-    it("shows parse mode and file count when idle with a clean scope", () => {
-        const display = formatStatusBarDisplay({ active: false }, status({ fileCount: 5 }));
-
-        assert.strictEqual(display.text, "$(check) TRLC: directory · 5 files");
-    });
-
-    it("uses singular 'file' for a single-file scope", () => {
-        const display = formatStatusBarDisplay({ active: false }, status({ fileCount: 1 }));
-
-        assert.strictEqual(display.text, "$(check) TRLC: directory · 1 file");
-    });
-
-    it("switches to an error icon when the scope has errors", () => {
+    it("uses the same compact parsed state regardless of TRLC diagnostics", () => {
         const display = formatStatusBarDisplay({ active: false }, status({ errorCount: 2 }));
 
-        assert.match(display.text, /^\$\(error\)/);
-    });
-
-    it("switches to a warning icon when the scope has warnings but no errors", () => {
-        const display = formatStatusBarDisplay({ active: false }, status({ warningCount: 1 }));
-
-        assert.match(display.text, /^\$\(warning\)/);
+        assert.strictEqual(display.text, "$(check) TRLC");
+        assert.match(display.tooltip, /2 error\(s\)/);
     });
 
     it("includes scope details in the tooltip", () => {
@@ -304,9 +289,10 @@ describe("formatStatusBarDisplay", () => {
         assert.match(display.tooltip, /Parse mode: bazel/);
         assert.match(display.tooltip, /Verify \(CVC5\): off/);
         assert.match(display.tooltip, /1 error\(s\), 2 warning\(s\)/);
+        assert.match(display.tooltip, /Click the status item to inspect the scope and its files/);
     });
 
-    it("shows a warning icon and 'directory (<mode> fallback)' when a fallback happened", () => {
+    it("shows a compact warning state when a fallback happened", () => {
         const display = formatStatusBarDisplay(
             { active: false },
             status({
@@ -316,10 +302,7 @@ describe("formatStatusBarDisplay", () => {
             })
         );
 
-        assert.strictEqual(
-            display.text,
-            "$(warning) TRLC: directory (bazel fallback) · 4 files"
-        );
+        assert.strictEqual(display.text, "$(warning) TRLC fallback");
     });
 
     it("includes the fallback reason in the tooltip", () => {
