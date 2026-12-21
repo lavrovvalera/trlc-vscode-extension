@@ -34,6 +34,8 @@ And in sample.trlc:
 
 import urllib.parse
 
+from lsprotocol import types
+
 from .conftest import TRLC_TEXT as TRLC_WITH_ENUM_FIELD
 from .content import (
     RSL_TEXT,
@@ -42,7 +44,13 @@ from .content import (
     TRLC_IN_STRING,
     TRLC_RECORD_BRACE_TRIGGER,
 )
-from .lsp_helpers import completion, open_document, wait_for_diagnostics
+from .lsp_helpers import (
+    change_document,
+    clear_diagnostics,
+    completion,
+    open_document,
+    wait_for_diagnostics,
+)
 
 
 class TestCompletion:
@@ -134,6 +142,72 @@ class TestCompletion:
         # Then: the required fields x, y, c are suggested as a scaffold
         assert len(items) >= 1, (
             f"Expected completions after '{{', got: {items}"
+        )
+
+    async def test_assignment_completion_uses_incomplete_editor_buffer(
+        self, client, types_uri, sample_uri
+    ):
+        """Return field snippets over LSP even after a reparse reports errors."""
+        schema = """\
+package Types
+
+enum Mode {
+    On
+    Off
+}
+
+type Base {
+    width Integer
+    locked Integer
+    freeze locked = 3
+}
+
+type Form extends Base {
+    count Integer
+    label optional String
+    mode optional Mode
+}
+"""
+        valid = """\
+package Types
+Types.Form demo {
+    width = 2
+    count = 1
+    mode = Mode.On
+}
+"""
+        open_document(client, types_uri, schema)
+        open_document(client, sample_uri, valid)
+        assert await wait_for_diagnostics(client, sample_uri) == []
+        items = await completion(
+            client, sample_uri, line=4, col=11, trigger_char=" "
+        )
+        assert {item.label for item in items} == {"Mode.On", "Mode.Off"}
+        assert await completion(client, sample_uri, line=3, col=12) == []
+
+        incomplete = valid.replace("    width = 2", "    la").removesuffix(
+            "}\n"
+        )
+        clear_diagnostics(client, sample_uri)
+        change_document(client, sample_uri, incomplete)
+        assert any(
+            diagnostic.severity == types.DiagnosticSeverity.Error
+            for diagnostic in await wait_for_diagnostics(client, sample_uri)
+        )
+
+        items = {
+            item.label: item
+            for item in await completion(client, sample_uri, line=2, col=6)
+        }
+        assert set(items) == {"width", "label"}
+        assert items["width"].detail == "Required"
+        assert items["label"].detail == "Optional"
+        assert (
+            items["label"].insert_text_format == types.InsertTextFormat.Snippet
+        )
+        assert items["label"].text_edit == types.TextEdit(
+            types.Range(types.Position(2, 4), types.Position(2, 6)),
+            "label = ${1:value}",
         )
 
     async def test_completion_on_unparsed_file_returns_empty(
