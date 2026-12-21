@@ -26,7 +26,7 @@ lives here and gets `load()`-ed from tests/BUILD.bazel.
 
 load("@rules_python//python:defs.bzl", "py_test")
 
-def pytest_targets(test_files, size = None, extra_deps = [], extra_data = []):
+def pytest_targets(test_files, size = None, extra_deps = [], extra_data = [], tags = []):
     """Declare one py_test per file in *test_files*.
 
     Each target's only real `srcs` is the shared `pytest_main.py` runner —
@@ -45,6 +45,7 @@ def pytest_targets(test_files, size = None, extra_deps = [], extra_data = []):
         this call, e.g. `//tests/integration:fake_bazel` for the integration
         suite - shared across the whole group rather than per-file, since
         BUILD files can't single out one generated target for extra deps.
+      tags: Bazel tags forwarded to each generated test.
 
     Returns:
       The list of generated target names, for callers to fold into a
@@ -59,6 +60,7 @@ def pytest_targets(test_files, size = None, extra_deps = [], extra_data = []):
             size = size,
             srcs = ["pytest_main.py"],
             main = "pytest_main.py",
+            tags = tags,
             # Runfiles preserve the full repo-relative path ("tests/unit/...")
             # even though glob() (called from tests/BUILD.bazel) returns
             # paths relative to the tests/ package ("unit/...") - the test's

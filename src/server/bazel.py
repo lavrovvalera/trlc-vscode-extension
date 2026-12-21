@@ -158,10 +158,11 @@ class BazelTargetClosure:
 
     files: List[str]
     warning: Optional[str] = None
+    packages: frozenset[str] = frozenset()
 
 
 @dataclass
-class BazelTarget:
+class BazelTarget:  # pylint: disable=too-many-instance-attributes
     """Represents a Bazel target that owns TRLC/RSL files."""
 
     label: str  # e.g. "//score/path/req:feature_requirements"
@@ -171,6 +172,7 @@ class BazelTarget:
     srcs: List[str] = field(default_factory=list)  # file labels in srcs
     deps: List[str] = field(default_factory=list)  # dep target labels
     specs: List[str] = field(default_factory=list)  # spec target labels
+    macro: Optional[str] = None
 
 
 @dataclass
@@ -195,10 +197,6 @@ _PYTHON_ENV_VARS_TO_STRIP = (
 class BazelClient:
     """Thin Bazel client using a single XML query to discover TRLC targets."""
 
-    #: Fallback subprocess timeout (seconds) when no *query_timeout_seconds*
-    #: is passed in — kept for callers/tests that construct a BazelClient
-    #: directly without a ServerConfig. See ServerConfig.bazel_query_timeout_seconds
-    #: for why the real default is well above a typical warm-server query.
     DEFAULT_QUERY_TIMEOUT_SECONDS = 180
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -338,6 +336,52 @@ class BazelClient:
         with self._query_lock:
             self._discovery = None
 
+    def package_file_label(self, path: str) -> Optional[str]:
+        """Return the source label relative to the nearest enclosing BUILD."""
+        root = os.path.abspath(self.workspace_root)
+        path = os.path.abspath(path)
+        directory = os.path.dirname(path)
+        if (
+            os.path.splitdrive(root)[0].lower()
+            != os.path.splitdrive(directory)[0].lower()
+        ):
+            return None
+        while os.path.normcase(root) == os.path.normcase(
+            os.path.commonpath((root, directory))
+        ):
+            if any(
+                os.path.isfile(os.path.join(directory, name))
+                for name in ("BUILD.bazel", "BUILD")
+            ):
+                package = os.path.relpath(directory, root)
+                package = (
+                    "" if package == "." else package.replace(os.sep, "/")
+                )
+                name = os.path.relpath(path, directory).replace(os.sep, "/")
+                return f"//{package}:{name}"
+            if os.path.normcase(directory) == os.path.normcase(root):
+                break
+            directory = os.path.dirname(directory)
+        return None
+
+    def direct_owners(
+        self, file_label: str
+    ) -> tuple[list[BazelTarget], Optional[str]]:
+        """Query direct reverse dependencies within the source's package."""
+        if '"' in file_label or "\\" in file_label or "\n" in file_label:
+            raise BazelQueryError(
+                f"Unsupported Bazel source label: {file_label!r}"
+            )
+        result = self._run_bazel_query_xml(
+            f'same_pkg_direct_rdeps("{file_label}")'
+        )
+        return (
+            _parse_xml_targets(result.xml)
+            if result.xml or not result.warning
+            else [],
+            result.warning,
+        )
+
     def run_deps_query_xml(self, label: str) -> BazelQueryResult:
         """Query a target's dependencies, including external repositories."""
         return self._run_bazel_query_xml(f'deps("{label}")')
@@ -411,12 +455,7 @@ class BazelClient:
         return BazelQueryResult(result.stdout, partial_error)
 
 
-#: Reject implausibly large `bazel query --output=xml` output before parsing.
-#: A real workspace's target graph, even a huge one, is a few MB at most; this
-#: is defense-in-depth against a corrupted/adversarial output (e.g. entity
-#: expansion / "billion laughs" style blowup) causing unbounded memory use in
-#: xml.etree, without adding a defusedxml dependency (which would need a
-#: Bazel pip-lock regen this change can't perform).
+# Bound memory spent on malformed or unexpectedly large query output.
 _MAX_XML_BYTES = 64 * 1024 * 1024
 
 
@@ -435,16 +474,16 @@ def _query_xml_root(xml_text: str) -> ET.Element:
 
 
 def _parse_xml_targets(
-    xml_text: str, rule_classes: List[str]
+    xml_text: str, rule_classes: Optional[List[str]] = None
 ) -> List[BazelTarget]:
     """Parse bazel query --output=xml into BazelTarget list."""
     root = _query_xml_root(xml_text)
-    allowed = frozenset(rule_classes)
+    allowed = frozenset(rule_classes) if rule_classes is not None else None
     targets = []
     for rule_elem in root.findall("rule"):
         rule_class = rule_elem.get("class", "")
         label = rule_elem.get("name", "")
-        if not label or rule_class not in allowed:
+        if not label or (allowed is not None and rule_class not in allowed):
             continue
 
         rest = label.lstrip("/")
@@ -457,6 +496,7 @@ def _parse_xml_targets(
         deps = _list_attr_from_elem(rule_elem, "deps")
         specs = _list_attr_from_elem(rule_elem, "spec")
 
+        macro = rule_elem.find("string[@name='generator_function']")
         targets.append(
             BazelTarget(
                 label=label,
@@ -466,6 +506,9 @@ def _parse_xml_targets(
                 srcs=srcs,
                 deps=deps,
                 specs=specs,
+                macro=macro.get("value") or None
+                if macro is not None
+                else None,
             )
         )
 
@@ -489,15 +532,20 @@ def _parse_xml_closure(
         else None
     )
 
-    paths: List[str] = []
+    paths: Dict[str, str] = {}
+    packages = frozenset(
+        name.split(":", 1)[0]
+        for elem in (() if root is None else root)
+        if (name := elem.get("name", "")).startswith(("//", "@//", "@@//"))
+    )
     for elem in root.findall("source-file") if root is not None else ():
         location = elem.get("location", "")
         # location is "<path>:<line>:<col>"; rsplit from the right so a
         # Windows drive-letter colon (C:\...) is never mistaken for the
         # line/col separator.
         path = location.rsplit(":", 2)[0] if location else ""
-        if path.endswith((".trlc", ".rsl")):
-            paths.append(path)
+        if os.path.isabs(path) and path.endswith((".trlc", ".rsl")):
+            paths.setdefault(normalize_fs_path(path), path)
     if not paths:
         label_found = root is not None and any(
             node.get("name") == label for node in root
@@ -514,7 +562,7 @@ def _parse_xml_closure(
             if result.warning:
                 detail += f"\n{result.warning}"
             raise BazelTargetNotFoundError(detail)
-    return BazelTargetClosure(paths, result.warning)
+    return BazelTargetClosure(list(paths.values()), result.warning, packages)
 
 
 def _list_attr_from_elem(rule_elem: ET.Element, attr_name: str) -> List[str]:
@@ -543,13 +591,7 @@ def _list_attr_from_elem(rule_elem: ET.Element, attr_name: str) -> List[str]:
 
 
 class BazelTargetManager:
-    """Maps Bazel target labels to their resolved parse-relevant file sets.
-
-    ``_lock`` guards the target index. A separate lock serializes dependency
-    queries without blocking readers of the index. First-build
-    serialization for a *fresh* manager is not this class's job — see
-    :meth:`build_targets`.
-    """
+    """Maps Bazel target labels to parse inputs."""
 
     def __init__(
         self,
@@ -586,11 +628,7 @@ class BazelTargetManager:
         return self.bazel_client.is_bazel_workspace()
 
     def build_targets(self) -> List[BazelTarget]:
-        """Discover all TRLC Bazel targets and build the file→target map.
-
-        The cache's single-flight build completes before the manager is
-        shared. This lock protects the indexes, not the initial build.
-        """
+        """Discover all TRLC Bazel targets and build the file→target map."""
         with self._lock:
             if self._targets:
                 return [tf.target for tf in self._targets.values()]
@@ -741,14 +779,7 @@ class BazelTargetManager:
 def build_target_manager(
     bazel_ws: str, config: "ServerConfig"
 ) -> BazelTargetManager:
-    """Build a :class:`BazelTargetManager` for *bazel_ws* from *config*.
-
-    Constructs the :class:`BazelClient`, runs the initial ``build_targets()``
-    (populating the file→target map used by scope resolution), and returns the
-    ready manager. Shared by both the language server's ``_resolve_bazel_target``
-    and :class:`~server.scope_strategies.BazelScopeStrategy` so they use one
-    cached instance (and therefore one ``bazel query``) per workspace.
-    """
+    """Build a manager and its initial file-to-target map."""
     client = BazelClient(
         workspace_root=bazel_ws,
         bazel_executable=config.bazel_executable,
@@ -767,24 +798,7 @@ def resolve_bazel_manager(
     config: ServerConfig,
     workspace_folder: Optional[str] = None,
 ) -> BazelTargetManager:
-    """Single entry point for turning *folder_path* into a built
-    :class:`BazelTargetManager`, or raising :class:`BazelUnavailable`.
-
-    Both scope-id resolution (``TrlcLanguageServer._resolve_bazel_target``)
-    and file discovery (``BazelScopeStrategy.discover``) go through this
-    instead of each independently walking the filesystem for a workspace
-    root and calling ``bazel query`` — so a workspace's Bazel state
-    (usable or broken) is resolved and cached exactly once, and both
-    callers agree on when it's usable.
-
-    Report a changed failure reason for the effective cache key, then
-    re-raise. A missing workspace marker is normal in a mixed workspace
-    and is re-raised without a popup so callers can use directory mode.
-    """
-    # find_bazel_workspace is a filesystem walk (no subprocess), but it's
-    # still wrapped: a raise here (permissions, etc.) must go through the
-    # same single popup + no-fallback path as every other failure kind,
-    # not bypass it as a raw, unlabelled exception.
+    """Resolve the workspace and report only changed manager failures."""
     try:
         bazel_ws = BazelClient.find_bazel_workspace(
             folder_path, workspace_folder
@@ -824,9 +838,6 @@ def resolve_bazel_manager(
             wait_seconds=config.bazel_query_timeout_seconds + 10,
         )
     except BazelWorkspaceNotFoundError:
-        # Quiet: see this function's docstring. No popup, no warning log —
-        # this is the expected shape for a non-Bazel folder in a mixed
-        # workspace, not a broken-Bazel condition.
         raise
     except BazelUnavailable:
         fresh_error = ls.bazel_cache.consume_error_for_warning(cache_key)

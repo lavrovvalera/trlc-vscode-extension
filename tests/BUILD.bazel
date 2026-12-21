@@ -139,13 +139,25 @@ _UNIT_TESTS = pytest_targets(
 # integration/ tests spawn a real `python -m server --stdio` subprocess and
 # drive it through pytest-lsp - slower than a unit test, hence size="medium".
 _INTEGRATION_TESTS = pytest_targets(
-    glob(["integration/test_*.py"]),
+    glob(
+        ["integration/test_*.py"],
+        exclude = ["integration/test_real_bazel_owners.py"],
+    ),
     size = "medium",
     # Only test_bazel_mode.py actually uses this (see its _bazel_config) -
     # harmless extra runfile for the rest, and pytest_targets() only lets a
     # whole group opt in, not one file within it.
     extra_data = [":fake_bazel"],
     extra_deps = ["@pip//pytest_lsp"],
+)
+
+pytest_targets(
+    ["integration/test_real_bazel_owners.py"],
+    size = "medium",
+    tags = [
+        "manual",
+        "real-bazel",
+    ],
 )
 
 test_suite(
