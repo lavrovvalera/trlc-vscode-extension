@@ -30,7 +30,7 @@ import contextlib
 import logging
 import os
 import uuid
-from typing import TYPE_CHECKING, Callable, Dict, Optional, Protocol
+from typing import TYPE_CHECKING, Callable, Dict, NoReturn, Optional, Protocol
 
 from lsprotocol.types import (
     MessageType,
@@ -40,6 +40,7 @@ from lsprotocol.types import (
 )
 
 from .bazel import (
+    BazelTargetManager,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
     resolve_bazel_manager,
@@ -403,28 +404,61 @@ class BazelScopeStrategy:
         return None
 
     @staticmethod
-    def _warn_and_skip(ls: "TrlcLanguageServer", reason: str) -> None:
-        """Show exactly one warning naming *reason*, then raise
-        :class:`~server.bazel.BazelUnavailable` so the caller
-        (:meth:`~server.parse_engine.ParseEngine._build_vsm`) skips this
-        scope's parse cycle entirely — same "no scope until fixed and
-        reparsed" treatment as a genuine Bazel query/build failure,
-        rather than silently re-parsing the file in a different mode the
-        user didn't choose. Bazel *is* set up in this workspace for all
-        three callers of this method (no targets at all, a file no target
-        owns, a resolved target with no parse-relevant files) — unlike
-        :class:`~server.bazel.BazelWorkspaceNotFoundError`, none of these
-        are a stable, expected fact about the folder, so none of them get
-        the quiet directory-mode fallback that case still gets."""
-        ls.window_show_message(
-            ShowMessageParams(
-                type=MessageType.Warning,
-                message=f"TRLC: {reason}; this file will not be parsed "
-                "until the Bazel target configuration is fixed and the "
-                "workspace is reparsed.",
+    def _report_warning(
+        ls: "TrlcLanguageServer", scope_id: str, reason: Optional[str]
+    ) -> None:
+        if ls.bazel_cache.update_scope_warning(scope_id, reason) and reason:
+            LOGGER.warning("Bazel scope %s: %s", scope_id, reason)
+            ls.window_show_message(
+                ShowMessageParams(
+                    type=MessageType.Warning, message=f"TRLC: {reason}"
+                )
             )
+
+    @classmethod
+    def _warn_and_skip(
+        cls, ls: "TrlcLanguageServer", scope_id: str, reason: str
+    ) -> NoReturn:
+        cls._report_warning(
+            ls, scope_id, f"{reason}; this scope will not be parsed."
         )
         raise BazelUnavailable(reason)
+
+    def _target_files(
+        self,
+        manager: BazelTargetManager,
+        ls: "TrlcLanguageServer",
+        scope_id: str,
+    ) -> list[str]:
+        warning = manager.discovery_warning
+        target_label = self._target_label_from_scope_id(scope_id)
+        if not target_label:
+            reason = (
+                "File is not part of any Bazel TRLC target; add it to a "
+                "target's srcs (directly or transitively), or switch "
+                "parseMode for this folder"
+                if manager.targets
+                else "No TRLC targets found in Bazel query"
+            )
+            self._warn_and_skip(ls, scope_id, warning or reason)
+
+        try:
+            closure = manager.files_for_target(target_label)
+        except BazelUnavailable as error:
+            self._report_warning(
+                ls, scope_id, f"{error}; skipping this parse."
+            )
+            raise
+        warnings = dict.fromkeys(filter(None, (warning, closure.warning)))
+        warning = "\n".join(warnings) or None
+        if not closure.files:
+            self._warn_and_skip(
+                ls,
+                scope_id,
+                warning or f"No files found for Bazel target {target_label}",
+            )
+        self._report_warning(ls, scope_id, warning)
+        return closure.files
 
     # Matches ScopeStrategy's Protocol signature.
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -436,34 +470,21 @@ class BazelScopeStrategy:
         ls: "TrlcLanguageServer",
         scope_id: str = "",
     ) -> Optional[str]:
-        """Register files from *scope_id*'s Bazel target.
-
-        Lets a genuine :class:`~server.bazel.BazelUnavailable` (the query
-        itself failed) propagate uncaught — so the caller
-        (:meth:`~server.parse_engine.ParseEngine._build_vsm`) can skip this
-        scope's parse cycle entirely rather than register an empty scope;
-        :func:`~server.bazel.resolve_bazel_manager` already showed the one
-        popup for that failure. Degrades to directory-mode discovery
-        (quietly, no popup) only when this folder isn't a Bazel workspace
-        at all (:class:`~server.bazel.BazelWorkspaceNotFoundError`) — a
-        workspace can legitimately mix Bazel and non-Bazel folders, so
-        that's a stable, expected fact about the folder rather than a
-        failure. Every other "Bazel worked but found nothing usable"
-        condition (no targets at all, this file owned by no target, a
-        resolved target with no parse-relevant files) instead raises via
-        :meth:`_warn_and_skip` — one popup, then the same "skip this
-        cycle" treatment as a genuine query failure, since each of those
-        means something in the Bazel/BUILD setup needs fixing rather than
-        a legitimately Bazel-free file. Returns the fallback reason for
-        the sole quiet case, else ``None``.
-        """
+        """Register target sources, or fall back for a non-Bazel folder."""
         # Progress spans this whole block since either the manager build
         # (kind() query) or files_for_target (deps() query) below can
         # be the slow one, depending on what's already cached.
         with report_bazel_query_progress(ls):
             try:
-                manager = resolve_bazel_manager(ls, folder_path, config)
+                folder_uri, _ = decode_scope_id(scope_id)
+                workspace_folder = (
+                    path_from_uri(folder_uri) if folder_uri else None
+                )
+                manager = resolve_bazel_manager(
+                    ls, folder_path, config, workspace_folder
+                )
             except BazelWorkspaceNotFoundError:
+                self._report_warning(ls, scope_id, None)
                 DirectoryScopeStrategy().discover(
                     vsm, folder_path, config, ls, scope_id
                 )
@@ -472,33 +493,7 @@ class BazelScopeStrategy:
                     "directory-mode parsing"
                 )
 
-            targets = manager.build_targets()
-            if not targets:
-                self._warn_and_skip(ls, "No TRLC targets found in Bazel query")
-
-            target_label = self._target_label_from_scope_id(scope_id)
-            if not target_label:
-                # This document isn't owned by any Bazel target (scope_id()'s
-                # own directory-path fallback).
-                self._warn_and_skip(
-                    ls,
-                    "File is not part of any Bazel TRLC target; add it to "
-                    "a target's srcs (directly or transitively), or switch "
-                    "parseMode for this folder",
-                )
-
-            # The target's own transitive closure (srcs + specs + deps,
-            # including cross-repo labels — see
-            # BazelTargetManager.files_for_target) — not every TRLC
-            # target's own direct srcs across the whole workspace, which is
-            # what silently pulled in unrelated targets and left genuine
-            # deps unregistered. A deps() query failure here is also a
-            # BazelUnavailable — propagates uncaught, same as above.
-            files = manager.files_for_target(target_label)
-            if not files:
-                self._warn_and_skip(
-                    ls, f"No files found for Bazel target {target_label}"
-                )
+            files = self._target_files(manager, ls, scope_id)
 
         open_by_path = _open_buffers_by_path(ls)
         for src_path in files:

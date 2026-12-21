@@ -28,6 +28,7 @@ The ``bazel`` binary itself is never invoked — the boundary is stubbed.
 
 # pylint: disable=missing-class-docstring,missing-function-docstring,protected-access
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -37,12 +38,15 @@ from server.bazel import (
     BazelClient,
     BazelManagerCache,
     BazelQueryError,
+    BazelQueryResult,
     BazelTarget,
     BazelTargetManager,
+    BazelTargetNotFoundError,
+    BazelTimeoutError,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
     _is_bazel_error_retryable,
-    _parse_xml_source_files,
+    _parse_xml_closure,
     resolve_bazel_manager,
 )
 from server.server_config import ServerConfig
@@ -88,6 +92,37 @@ class TestResolveBazelManager:
                 resolve_bazel_manager(ls, str(tmp_path), ServerConfig())
         assert not ls.shown_messages
 
+    @pytest.mark.parametrize(
+        "setting,value",
+        [
+            ("bazel_executable", "bazelisk"),
+            ("bazel_rule_classes", ("custom_trlc",)),
+            ("bazel_use_shared_server", True),
+            ("bazel_query_timeout_seconds", 90),
+        ],
+    )
+    def test_shared_bazel_root_keeps_folder_discovery_settings_separate(
+        self, tmp_path, setting, value
+    ):
+        (tmp_path / "MODULE.bazel").touch()
+        ls = _ls_stub()
+        first = ServerConfig()
+        second = replace(first, **{setting: value})
+        with patch(
+            "server.bazel.build_target_manager",
+            side_effect=[object(), object()],
+        ) as build:
+            one = resolve_bazel_manager(ls, str(tmp_path / "one"), first)
+            two = resolve_bazel_manager(ls, str(tmp_path / "two"), second)
+            assert (
+                resolve_bazel_manager(ls, str(tmp_path / "one"), first) is one
+            )
+            assert (
+                resolve_bazel_manager(ls, str(tmp_path / "two"), second) is two
+            )
+        assert one is not two
+        assert build.call_count == 2
+
     def test_query_failure_raises_and_warns_once(self, tmp_path):
         (tmp_path / "WORKSPACE").write_text("")
         ls = _ls_stub()
@@ -125,8 +160,7 @@ class TestResolveBazelManager:
 
 
 class TestIsBazelErrorRetryable:
-    """`_is_bazel_error_retryable` — the classification driving
-    `BazelManagerCache.evict_retryable_errors`."""
+    """Check which query failures qualify for an automatic retry."""
 
     def test_workspace_not_found_is_not_retryable(self):
         """ "No Bazel workspace here" is a stable fact about the folder,
@@ -135,16 +169,17 @@ class TestIsBazelErrorRetryable:
             BazelWorkspaceNotFoundError("/ws")
         )
 
-    def test_timeout_style_error_with_no_returncode_is_retryable(self):
-        """A timeout/missing-executable/OS-error BazelQueryError never got
-        a real exit code (returncode=None) — momentary, worth retrying."""
+    def test_timeout_is_retryable(self):
         assert _is_bazel_error_retryable(
-            BazelQueryError("Bazel command timed out (180 s)")
+            BazelTimeoutError("Bazel command timed out (180 s)")
         )
 
-    def test_server_lock_returncode_is_retryable(self):
-        """Bazel's exit code 32 (another command holds the server lock)
-        is transient."""
+    def test_missing_executable_needs_explicit_refresh(self):
+        assert not _is_bazel_error_retryable(
+            BazelQueryError("Bazel executable not found")
+        )
+
+    def test_external_environment_failure_is_retryable(self):
         assert _is_bazel_error_retryable(
             BazelQueryError("Bazel command failed", returncode=32)
         )
@@ -160,119 +195,65 @@ class TestIsBazelErrorRetryable:
         assert not _is_bazel_error_retryable(RuntimeError("boom"))
 
 
-class TestBazelManagerCacheRetry:
-    """`BazelManagerCache.evict_retryable_errors` and the warned-key
-    lifecycle it interacts with."""
+@pytest.mark.parametrize("query_kind", ["discovery", "deps"])
+def test_timeouts_retry_at_exponential_intervals_and_recover(
+    tmp_path, query_kind
+):
+    now = 0.0
+    (tmp_path / "MODULE.bazel").touch()
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    cache = BazelManagerCache()
+    if query_kind == "discovery":
+        xml = "<query/>"
 
-    def test_evict_retryable_errors_forces_a_fresh_build_next_call(self):
-        """A transient failure (returncode=None) is dropped by
-        evict_retryable_errors, so the next get_or_build re-runs the
-        factory instead of re-raising the stale error."""
-        cache = BazelManagerCache()
-        manager = object()
-        calls = []
-
-        def factory():
-            calls.append(1)
-            if len(calls) == 1:
-                raise BazelQueryError("Bazel command timed out (180 s)")
+        def build():
+            manager.build_targets()
             return manager
 
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", factory)
-        assert len(calls) == 1
+        def load():
+            return cache.get_or_build(str(tmp_path), build)
+    else:
+        xml = '<query><rule name="//pkg:a"/></query>'
 
-        # When: the parse-cycle eviction runs before the next call
-        cache.evict_retryable_errors()
-        result = cache.get_or_build("/ws", factory)
+        def load():
+            return manager.files_for_target("//pkg:a")
 
-        # Then: the factory re-ran and succeeded
-        assert result is manager
-        assert len(calls) == 2
-
-    def test_evict_retryable_errors_leaves_structural_failures_cached(self):
-        """A non-retryable failure (e.g. BazelWorkspaceNotFoundError, or a
-        real query error) must survive evict_retryable_errors — only
-        clear() should reset it."""
-        cache = BazelManagerCache()
-        calls = []
-
-        def failing_factory():
-            calls.append(1)
-            raise BazelWorkspaceNotFoundError("/ws")
-
-        with pytest.raises(BazelWorkspaceNotFoundError):
-            cache.get_or_build("/ws", failing_factory)
-
-        # When: the parse-cycle eviction runs
-        cache.evict_retryable_errors()
-
-        # Then: the structural failure is still cached, factory not re-run
-        with pytest.raises(BazelWorkspaceNotFoundError):
-            cache.get_or_build("/ws", failing_factory)
-        assert len(calls) == 1
-
-    def test_retry_of_a_persistent_failure_does_not_warn_again(self):
-        """If a transient failure is evicted and retried but fails again
-        with the *same* underlying problem, consume_error_for_warning must
-        not fire a second time — only clear() (or an intervening success)
-        should let it warn again."""
-        cache = BazelManagerCache()
-
-        def failing_factory():
-            raise BazelQueryError("Bazel command timed out (180 s)")
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_factory)
-        assert cache.consume_error_for_warning("/ws") is not None
-
-        # When: evicted and retried, failing the same way again
-        cache.evict_retryable_errors()
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_factory)
-
-        # Then: no second warning for the still-ongoing problem
-        assert cache.consume_error_for_warning("/ws") is None
-
-    def test_clear_after_recovery_lets_a_later_distinct_failure_warn_again(
-        self,
+    with (
+        patch("server.bazel.monotonic", side_effect=lambda: now),
+        patch.object(
+            client,
+            "_run_bazel_query_xml",
+            side_effect=[
+                *(
+                    BazelTimeoutError("Bazel command timed out")
+                    for _ in range(4)
+                ),
+                BazelQueryResult(xml),
+            ],
+        ) as query,
     ):
-        """A successful build stays cached until clear() (the only path
-        back to a fresh build once a workspace recovers) — and clear()
-        itself resets the warned-keys set, so a later, distinct failure
-        for the same workspace still gets its own popup."""
-        cache = BazelManagerCache()
-        manager = object()
-        outcomes = iter(
-            [BazelQueryError("Bazel command timed out (180 s)"), manager]
-        )
+        for now, expected_calls in (
+            (0, 1),
+            (0.9, 1),
+            (1, 2),
+            (2.9, 2),
+            (3, 3),
+            (6.9, 3),
+            (7, 4),
+            (14.9, 4),
+        ):
+            with pytest.raises(BazelTimeoutError):
+                load()
+            assert query.call_count == expected_calls
+            if query_kind == "discovery":
+                warning = cache.consume_error_for_warning(str(tmp_path))
+                assert (warning is not None) == (now == 0)
 
-        def factory():
-            outcome = next(outcomes)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return outcome
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", factory)
-        assert cache.consume_error_for_warning("/ws") is not None
-
-        # When: evicted, retried, and this time it succeeds
-        cache.evict_retryable_errors()
-        assert cache.get_or_build("/ws", factory) is manager
-
-        # And: a config/workspace change clears the cache, then the
-        # workspace fails again later, for a new reason
-        cache.clear()
-
-        def failing_again():
-            raise BazelQueryError("Bazel command failed", returncode=1)
-
-        with pytest.raises(BazelQueryError):
-            cache.get_or_build("/ws", failing_again)
-
-        # Then: the new, distinct failure warns again
-        assert cache.consume_error_for_warning("/ws") is not None
+        now = 15
+        first = load()
+        assert load() == first
+        assert query.call_count == 5
 
 
 class TestCollectFilesForTarget:
@@ -394,7 +375,9 @@ class TestCollectFilesForTarget:
 </query_result>
 """
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=deps_xml
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(deps_xml),
         ) as mock_query:
             # When: collecting files for that label
             files = manager._collect_files_for_target(
@@ -439,7 +422,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             # When: building contexts from the query
             targets = manager.build_targets()
@@ -479,7 +462,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             # When: building contexts
             # Then: the missing file is excluded, not a crash
@@ -510,7 +493,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ) as mock_query:
             first = manager.build_targets()
             second = manager.build_targets()
@@ -524,7 +507,7 @@ class TestBuildContextsAndInvalidate:
         manager.invalidate()
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ) as mock_query_after_invalidate:
             manager.build_targets()
         assert mock_query_after_invalidate.call_count == 1
@@ -550,7 +533,7 @@ class TestBuildContextsAndInvalidate:
 """
         with patch(
             "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=xml,
+            return_value=BazelQueryResult(xml),
         ):
             manager.build_targets()
         assert manager.targets
@@ -561,11 +544,11 @@ class TestBuildContextsAndInvalidate:
         # Then: both the target and file-alias caches are cleared
         assert not manager.targets
         assert not manager.file_to_targets
-        assert not client._targets_cache
+        assert client._discovery is None
 
 
 class TestParseXmlSourceFiles:
-    """`_parse_xml_source_files` — the `<source-file location="...">`
+    """`_parse_xml_closure` — the `<source-file location="...">`
     extraction `files_for_target` relies on for its `deps()`-based
     closure, including a location string pointing outside the workspace
     root (an external Bzlmod repo's checkout) that `label_to_abs_path`'s
@@ -578,7 +561,7 @@ class TestParseXmlSourceFiles:
   <source-file name="//pkg:a.rsl" location="/ws/pkg/a.rsl:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == [
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
             "/ws/pkg/a.trlc",
             "/ws/pkg/a.rsl",
         ]
@@ -594,7 +577,9 @@ class TestParseXmlSourceFiles:
   <source-file name="//cfg:x.yaml" location="/ws/cfg/x.yaml:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == ["/ws/pkg/a.trlc"]
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
+            "/ws/pkg/a.trlc"
+        ]
 
     def test_resolves_a_cross_repo_location_outside_the_workspace_root(self):
         """Bazel's own `location` for an external-repo file lands under its
@@ -608,16 +593,32 @@ class TestParseXmlSourceFiles:
                 location="/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl:1:1"/>
 </query_result>
 """
-        assert _parse_xml_source_files(xml) == [
+        assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
             "/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl"
         ]
 
-    def test_empty_query_result_returns_no_files(self):
-        xml = '<?xml version="1.0"?>\n<query_result></query_result>\n'
-        assert not _parse_xml_source_files(xml)
+    def test_active_target_without_trlc_sources_is_not_missing(self):
+        xml = '<query><rule name="//pkg:a"/></query>'
+        assert not _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files
 
-    def test_malformed_xml_returns_empty_list_not_an_exception(self):
-        assert not _parse_xml_source_files("<not><valid")
+    def test_malformed_xml_is_not_treated_as_no_files(self):
+        with pytest.raises(BazelQueryError, match="Invalid Bazel"):
+            _parse_xml_closure(BazelQueryResult("<not><valid"), "//pkg:a")
+
+    def test_empty_partial_query_does_not_claim_a_target_disappeared(self):
+        result = BazelQueryResult("<query/>", "ERROR: error loading package")
+        closure = _parse_xml_closure(result, "//pkg:a")
+        assert not closure.files
+        assert "error loading package" in closure.warning
+
+    @pytest.mark.parametrize("xml", ["", "<query/>"])
+    def test_reports_missing_label_after_long_partial_error(self, xml):
+        result = BazelQueryResult(
+            xml,
+            f"ERROR: {'x' * 600}\nERROR: Skipping '//pkg:a': no such target",
+        )
+        with pytest.raises(BazelTargetNotFoundError, match="no longer exists"):
+            _parse_xml_closure(result, "//pkg:a")
 
 
 class TestGetFilesForContextClosure:
@@ -644,9 +645,13 @@ class TestGetFilesForContextClosure:
         which is what lets it cross repository boundaries."""
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
-            files = manager.files_for_target("//pkg:feature_requirements")
+            files = manager.files_for_target(
+                "//pkg:feature_requirements"
+            ).files
 
         mock_query.assert_called_once_with(
             'deps("//pkg:feature_requirements")'
@@ -662,7 +667,9 @@ class TestGetFilesForContextClosure:
         parse cycle."""
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:feature_requirements")
             manager.files_for_target("//pkg:feature_requirements")
@@ -672,7 +679,9 @@ class TestGetFilesForContextClosure:
     def test_different_labels_are_resolved_independently(self, tmp_path):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:a")
             manager.files_for_target("//pkg:b")
@@ -682,7 +691,9 @@ class TestGetFilesForContextClosure:
     def test_invalidate_clears_the_memoized_closure_cache(self, tmp_path):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=self._DEPS_XML
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult(self._DEPS_XML),
         ) as mock_query:
             manager.files_for_target("//pkg:feature_requirements")
             manager.invalidate()
@@ -690,9 +701,20 @@ class TestGetFilesForContextClosure:
 
         assert mock_query.call_count == 2
 
-    def test_empty_deps_result_returns_empty_list(self, tmp_path):
+    @pytest.mark.parametrize(
+        "error", [None, "ERROR: Skipping '//pkg:nothing': no such target"]
+    )
+    def test_empty_deps_result_for_removed_target_names_the_target(
+        self, tmp_path, error
+    ):
         manager = self._manager(tmp_path)
         with patch.object(
-            BazelClient, "_run_bazel_query_xml", return_value=""
+            BazelClient,
+            "_run_bazel_query_xml",
+            return_value=BazelQueryResult("<query/>", error),
         ):
-            assert not manager.files_for_target("//pkg:nothing")
+            with pytest.raises(
+                BazelTargetNotFoundError,
+                match="Bazel target no longer exists: //pkg:nothing",
+            ):
+                manager.files_for_target("//pkg:nothing")

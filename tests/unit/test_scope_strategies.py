@@ -35,6 +35,7 @@ TestBazelUnavailablePopupNoFallback).
 # its own scenario via a Given/When/Then docstring or inline comment.
 
 import os
+from subprocess import CompletedProcess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -42,6 +43,7 @@ from lsprotocol.types import MessageType
 
 from server.bazel import (
     BazelManagerCache,
+    BazelTargetClosure,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
 )
@@ -363,7 +365,8 @@ class TestBazelUnavailablePopupNoFallback:
             mock_bazel.return_value = MagicMock()
 
             mock_mgr = MagicMock()
-            mock_mgr.build_targets.return_value = []
+            mock_mgr.discovery_warning = None
+            mock_mgr.targets = {}
             fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
             strategy = BazelScopeStrategy()
@@ -380,16 +383,8 @@ class TestBazelUnavailablePopupNoFallback:
         assert "No TRLC targets found in Bazel query" in msg_params.message
         assert str(exc_info.value) == "No TRLC targets found in Bazel query"
 
-    def test_build_targets_second_call_exception_propagates_uncaught(
-        self, tmp_path
-    ):
-        """An already-resolved manager's own build_targets() raising
-        (its docstring says it should just be a cached early-return, so
-        this is a manager-internal bug, not a "Bazel unavailable"
-        condition) propagates out of discover() uncaught rather than
-        triggering a directory-mode fallback — ParseEngine.validate()'s
-        generic per-scope exception handler is the safety net, same as
-        any other unexpected bug during a parse cycle."""
+    def test_unexpected_deps_error_propagates_without_fallback(self, tmp_path):
+        """Unexpected failures are left to the parse worker's scope guard."""
         config = self._config()
         vsm = RecordingVSM()
         fake_ls = _fake_ls()
@@ -399,12 +394,21 @@ class TestBazelUnavailablePopupNoFallback:
             mock_bazel.find_bazel_workspace.return_value = str(tmp_path)
 
             mock_mgr = MagicMock()
-            mock_mgr.build_targets.side_effect = RuntimeError("Query failed")
+            mock_mgr.discovery_warning = None
+            mock_mgr.files_for_target.side_effect = RuntimeError(
+                "Query failed"
+            )
             fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
             strategy = BazelScopeStrategy()
             with pytest.raises(RuntimeError, match="Query failed"):
-                strategy.discover(vsm, str(tmp_path), config, fake_ls)
+                strategy.discover(
+                    vsm,
+                    str(tmp_path),
+                    config,
+                    fake_ls,
+                    encode_scope_id(tmp_path.as_uri(), "//pkg:a"),
+                )
 
         # No fallback ran, and this isn't a BazelUnavailable so no popup
         # was shown by discover() itself either.
@@ -426,8 +430,10 @@ class TestBazelUnavailablePopupNoFallback:
         fake_ls = _fake_ls({uri: "package Unsaved\n"})
 
         mock_mgr = MagicMock()
-        mock_mgr.build_targets.return_value = [MagicMock()]
-        mock_mgr.files_for_target.return_value = [str(src_path)]
+        mock_mgr.discovery_warning = None
+        mock_mgr.files_for_target.return_value = BazelTargetClosure(
+            [str(src_path)]
+        )
         fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
         scope_id = encode_scope_id(uri_from_file(str(tmp_path)), "//pkg:a")
@@ -461,8 +467,10 @@ class TestBazelUnavailablePopupNoFallback:
         fake_ls = _fake_ls()
 
         mock_mgr = MagicMock()
-        mock_mgr.build_targets.return_value = [MagicMock()]
-        mock_mgr.files_for_target.return_value = [str(src_path)]
+        mock_mgr.discovery_warning = None
+        mock_mgr.files_for_target.return_value = BazelTargetClosure(
+            [str(src_path)]
+        )
         fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
         scope_id = encode_scope_id(uri_from_file(str(tmp_path)), "//pkg:a")
@@ -501,8 +509,10 @@ class TestBazelUnavailablePopupNoFallback:
         fake_ls = _fake_ls()
 
         mock_mgr = MagicMock()
-        mock_mgr.build_targets.return_value = [MagicMock(), MagicMock()]
-        mock_mgr.files_for_target.return_value = [str(own_path)]
+        mock_mgr.discovery_warning = None
+        mock_mgr.files_for_target.return_value = BazelTargetClosure(
+            [str(own_path)]
+        )
         fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
         scope_id = encode_scope_id(uri_from_file(str(tmp_path)), "//pkg:a")
@@ -535,8 +545,8 @@ class TestBazelUnavailablePopupNoFallback:
         fake_ls.window_show_message = MagicMock()
 
         mock_mgr = MagicMock()
-        mock_mgr.build_targets.return_value = [MagicMock()]
-        mock_mgr.files_for_target.return_value = []
+        mock_mgr.discovery_warning = None
+        mock_mgr.files_for_target.return_value = BazelTargetClosure([])
         fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
         scope_id = encode_scope_id(uri_from_file(str(tmp_path)), "//pkg:a")
@@ -572,10 +582,12 @@ class TestBazelUnavailablePopupNoFallback:
         config = self._config()
         vsm = RecordingVSM()
         fake_ls = _fake_ls()
+        fake_ls.bazel_cache = MagicMock(wraps=BazelManagerCache())
         fake_ls.window_show_message = MagicMock()
 
         mock_mgr = MagicMock()
-        mock_mgr.build_targets.return_value = [MagicMock()]
+        mock_mgr.discovery_warning = None
+        mock_mgr.targets = {"//pkg:a": MagicMock()}
         fake_ls.bazel_cache.get_or_build.return_value = mock_mgr
 
         # scope_id's segment is a plain directory path, not a target label -
@@ -586,10 +598,11 @@ class TestBazelUnavailablePopupNoFallback:
         with patch("server.bazel.BazelClient") as mock_bazel:
             mock_bazel.find_bazel_workspace.return_value = str(tmp_path)
 
-            with pytest.raises(BazelUnavailable) as exc_info:
-                BazelScopeStrategy().discover(
-                    vsm, str(tmp_path), config, fake_ls, scope_id
-                )
+            for _ in range(3):
+                with pytest.raises(BazelUnavailable) as exc_info:
+                    BazelScopeStrategy().discover(
+                        vsm, str(tmp_path), config, fake_ls, scope_id
+                    )
 
         # Then: no directory-mode discovery ran, nothing registered
         mock_mgr.files_for_target.assert_not_called()
@@ -602,6 +615,73 @@ class TestBazelUnavailablePopupNoFallback:
         assert msg_params.type == MessageType.Warning
         assert "not part of any Bazel TRLC target" in msg_params.message
         assert "not part of any Bazel TRLC target" in str(exc_info.value)
+
+        with patch("server.bazel.BazelClient") as mock_bazel:
+            mock_bazel.find_bazel_workspace.return_value = str(tmp_path)
+            fake_ls.bazel_cache.clear()
+            with pytest.raises(BazelUnavailable):
+                BazelScopeStrategy().discover(
+                    vsm, str(tmp_path), config, fake_ls, scope_id
+                )
+            fake_ls.window_show_message.assert_called_once()
+
+            fake_ls.bazel_cache.clear(reset_scope_warnings=True)
+            with pytest.raises(BazelUnavailable):
+                BazelScopeStrategy().discover(
+                    vsm, str(tmp_path), config, fake_ls, scope_id
+                )
+            assert fake_ls.window_show_message.call_count == 2
+
+    @pytest.mark.parametrize("has_target", [False, True])
+    def test_broken_package_reports_partial_results(
+        self, tmp_path, has_target
+    ):
+        (tmp_path / "MODULE.bazel").touch()
+        source = tmp_path / "req.trlc"
+        source.write_text("package Example\n")
+        label = "//:req" if has_target else str(tmp_path)
+        scope_id = encode_scope_id(tmp_path.as_uri(), label)
+        fake_ls = _fake_ls()
+        fake_ls.bazel_cache = BazelManagerCache()
+        vsm = RecordingVSM()
+        listing = (
+            '<query><rule class="_trlc_specification" name="//:req">'
+            '<list name="srcs"><label value="//:req.trlc"/></list>'
+            "</rule></query>"
+            if has_target
+            else "<query/>"
+        )
+        partial = CompletedProcess(
+            [], 3, listing, "ERROR: error loading package 'unrelated'"
+        )
+        closure = CompletedProcess(
+            [],
+            0,
+            f'<query><source-file location="{source.as_posix()}:1:1"/></query>',
+            "",
+        )
+        with patch(
+            "server.bazel.subprocess.run", side_effect=[partial, closure]
+        ) as query:
+            strategy = BazelScopeStrategy()
+            if has_target:
+                strategy.discover(
+                    vsm, str(tmp_path), self._config(), fake_ls, scope_id
+                )
+                assert source.as_posix() in vsm.registered_files
+                assert query.call_count == 2
+            else:
+                with pytest.raises(BazelUnavailable, match="partial results"):
+                    strategy.discover(
+                        vsm, str(tmp_path), self._config(), fake_ls, scope_id
+                    )
+                assert not vsm.registered_files
+                query.assert_called_once()
+        fake_ls.window_show_message.assert_called_once()
+        message = fake_ls.window_show_message.call_args[0][0].message
+        assert "partial results" in message
+        assert "error loading package 'unrelated'" in message
+        assert "No TRLC targets" not in message
 
 
 class TestGetScopeIdWorkspaceFallback:

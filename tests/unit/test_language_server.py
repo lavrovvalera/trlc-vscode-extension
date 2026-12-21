@@ -54,6 +54,7 @@ class TestResolveBazelTarget:
 
     def _server_stub(self, config=None):
         server = SimpleNamespace(
+            workspace=SimpleNamespace(folders={}),
             store=ContextStore(),
             bazel_cache=BazelManagerCache(),
             get_config_for_uri=lambda _uri: config or ServerConfig(),
@@ -113,6 +114,30 @@ class TestResolveBazelTarget:
 
         # Then: resolution returns None (caller falls back to directory mode)
         assert result is None
+
+    def test_nested_module_uses_same_manager_as_outer_folder(self, tmp_path):
+        (tmp_path / "MODULE.bazel").touch()
+        nested = tmp_path / "nested"
+        nested.mkdir()
+        (nested / "MODULE.bazel").touch()
+        server = self._server_stub()
+        server.workspace.folders = {tmp_path.as_uri(): "outer"}
+        manager = SimpleNamespace(
+            targets_for_file=lambda _: ["//:requirements"]
+        )
+        with patch(
+            "server.bazel.build_target_manager", return_value=manager
+        ) as build:
+            for directory in (nested, tmp_path):
+                uri = (directory / "requirements.trlc").as_uri()
+                assert (
+                    TrlcLanguageServer._resolve_bazel_target(server, uri)
+                    == "//:requirements"
+                )
+        build.assert_called_once()
+        root, config = build.call_args.args
+        assert tmp_path.samefile(root)
+        assert config == ServerConfig()
 
     def test_no_bazel_workspace_raises_without_building_manager(
         self, tmp_path
