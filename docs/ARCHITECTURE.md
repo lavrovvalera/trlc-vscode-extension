@@ -171,7 +171,7 @@ whole tree). A context makes each parse *smaller*, not *incremental*.
 | **WORKSPACE** | Per folder | All open files + transitive `.rsl` includes in one folder | Interactive editing; cross-file imports expected |
 | **DIRECTORY** | Per directory | Single directory only; no recursion | Monorepo support; isolates same-named files in different dirs |
 | **REPO** | Per folder | Full recursive walk of folder | Global rename/references; requires flat namespace |
-| **BAZEL** | Per target | One Bazel target's `srcs`; quiet fallback to DIRECTORY only when the folder isn't a Bazel workspace at all (see [Bazel](#bazel)) | Monorepo with fine-grained targets |
+| **BAZEL** | Per target | One eligible same-package owner's transitive source files; quiet fallback to DIRECTORY only when the folder isn't a Bazel workspace at all (see [Bazel](#bazel)) | Monorepo with fine-grained targets |
 
 Scope boundaries are hard: a symbol not found in a file's own scope is an
 error, not a lookup into some merged table.
@@ -279,7 +279,7 @@ Built and parsed exclusively via `token_utils.encode_scope_id()` /
 | asyncio event loop | pygls, inside the server process | Server start (`trlc_server.start_io()`) | Ends when the process exits |
 | Handler-pool threads | pygls, inside the server process | Lazily, per concurrent sync handler | pygls (process exit) |
 | `ParseEngine` worker (`"TRLC Parser Thread"`, daemon) | `TrlcLanguageServer.__init__` — one per process | Server start | Server — `stop_engine()` on `shutdown` joins it (`engine.stop(join=True, timeout=5.0)`) |
-| `bazel query` subprocess | Whichever thread first calls `resolve_bazel_manager` for a not-yet-cached workspace | Lazily, first BAZEL-mode scope resolution per workspace | Synchronous `subprocess.run(...)` — the calling thread reaps it directly; single-flighted (see [Bazel](#bazel)) |
+| `bazel query` subprocess | Parse worker | Lazily, on an uncached file or owner query | Synchronous `subprocess.run(...)` with timeout; identical queries are single-flighted (see [Bazel](#bazel)) |
 
 The client owns exactly one OS process (the server); the server owns exactly
 one extra long-lived thread (the parse worker) plus pygls's transient
@@ -403,8 +403,8 @@ sequenceDiagram
     Note over Engine: sets trigger flag — worker wakes,<br/>debounces 300ms, restarts the wait<br/>if triggered again meanwhile
 
     Engine->>Engine: drain events, update buffers, track dirty URIs
-    opt graph, settings, workspace folder change, or Parse All
-        Engine->>Engine: clear Bazel discovery before resolving all open URIs
+    opt graph, settings, workspace folder change, owner choice, or Parse All
+        Engine->>Engine: invalidate graph caches if needed, then rebind open URIs
     end
     Engine->>Store: bind new or affected open files to current scopes
     Engine->>Store: snapshot_contexts()
@@ -463,17 +463,26 @@ validation, so a slow Bazel query does not block handlers from queuing events.
 
 `BazelManagerCache` (`bazel.py`, `ls.bazel_cache`) holds a `BazelTargetManager`
 per resolved root and effective executable, rule classes, shared-server flag,
-and query timeout. Scope binding and file discovery resolve the root through
+and query timeout, including both owner filters. Scope binding resolves the root through
 `resolve_bazel_manager()`, preferring the root enclosing the VS Code folder
 over any nested root below that folder.
 
+`same_pkg_direct_rdeps` discovers the opened file's direct rules by source
+label, without a workspace-wide query. `bazel_owners.py` excludes generic and
+configured rule classes and qualifies owners using the source files from
+`deps()` XML. The closure must contain an `.rsl`; Bazel's source locations
+include external repositories. `generated-file` entries are never source
+inputs. Eligible owners are ordered by closure size, then label.
+
 ### Cache mechanics
 
-The initial target query runs outside the cache lock; concurrent callers for
-the same key wait for that build rather than launch another query. Each
-manager also caches dependency queries by target label. The worker clears
-discovery on build-graph, settings, or workspace folder changes and
-**TRLC: Parse All**, then re-derives scope IDs for open files before parsing.
+Managers cache direct owner queries per file label and closures per target
+label. Concurrent callers for the same key share a query. A BUILD change
+invalidates its package's owner entries and closures whose dependency graph
+includes that package. Module and Starlark changes invalidate discovery
+fully, as do settings changes, workspace folder changes and **TRLC: Parse All**.
+Invalidated in-flight results are discarded. Open files are rebound before
+validation, and diagnostics for inputs that leave scope are reconciled.
 
 Only subprocess timeouts and Bazel environment failures (exit 32) are retried.
 Discovery and per-label `deps()` failures have independent backoff; a later
@@ -481,7 +490,7 @@ parse cycle can retry after 1, 2, 4, … seconds, capped at 60. Other failures
 remain cached until discovery is refreshed.
 
 Query failures during manager construction are reported for the cache key.
-Scope warnings are tracked separately by scope ID. Repeating the same reason
+Discovery warnings are tracked separately. Repeating the same reason
 doesn't show another popup until it changes, the problem clears, or
 **TRLC: Parse All** resets notification state.
 
@@ -491,10 +500,16 @@ doesn't show another popup until it changes, the problem clears, or
 |---|---|
 | No Bazel root | Quiet directory-mode fallback. |
 | Discovery failed | Report the error and leave the file unbound. A later cycle may bind it once discovery succeeds. |
-| No matching rule or owning target | Warn and skip the scope; no directory-mode fallback. |
+| No direct owner, or only excluded owners | Explain the distinction and leave the file unbound; no directory-mode fallback. |
 | Exit status 3 with usable XML | Report the stderr excerpt and parse usable target inputs; do not treat empty partial discovery as proof that no targets exist. |
-| Target disappeared | Report the missing label separately from a target found with no TRLC inputs. |
+| Selected target definitively disappeared | Explain the missing label; discard the saved choice and notify once when falling back. Incomplete queries alone do not remove a preference. |
 | Unusable dependency query | Report the reason and skip the target for this cycle. |
+
+The client reads per-file choices from VS Code workspace state and sends them
+in LSP initialization options before `didOpen`. Selection/reset requests queue
+a rebind without clearing the graph caches. Explain reads the worker's last
+discovery without running Bazel; the status bar reads the owner rank from the
+parse result rather than from pending choices.
 
 ---
 
@@ -561,7 +576,8 @@ class ServerConfig:
     invalid_patterns: Tuple[str, ...] = ()   # excludePatterns entries that failed re.compile
     scope: str = ""
     bazel_executable: str = "bazel"
-    bazel_rule_classes: Tuple[str, ...] = field(default_factory=...)
+    bazel_rule_classes: Tuple[str, ...] | None = None
+    bazel_ignored_owner_classes: Tuple[str, ...] = ()
     invalid_rule_classes: Tuple[str, ...] = ()   # ruleClasses entries that aren't valid Starlark identifiers
     bazel_use_shared_server: bool = False
 ```
@@ -572,10 +588,9 @@ from under a reader. `from_dict()` validates each `excludePatterns` entry with
 `re.compile`; entries that fail are dropped from `exclude_patterns` and
 collected into `invalid_patterns`, which `handlers/lifecycle.py` surfaces as
 one warning naming the bad patterns. `bazel.ruleClasses` entries get the same
-treatment: each is validated against a Starlark-identifier pattern (they are
-interpolated unescaped into a `kind()` query — see [Bazel](#bazel)), and
-anything failing is dropped into `invalid_rule_classes` and warned the same
-way.
+treatment: invalid identifiers are dropped into `invalid_rule_classes` and
+warned the same way. The remaining list is a deprecated strict owner filter;
+`None` means no allowlist.
 
 ## ServerProtocol
 

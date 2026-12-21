@@ -8,6 +8,10 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Discover eligible Bazel owners automatically, including macro-wrapped
+  private rules and external schemas. Inspect, select, or reset an open file's
+  owner without editing settings. The former `bazel.ruleClasses` setting is
+  now a deprecated optional strict filter.
 - Complete missing local and inherited record fields with assignment snippets.
 - Show declared types, optionality, and schema documentation on field hover.
 - Added native workspace symbol search for TRLC records by name or qualified name.

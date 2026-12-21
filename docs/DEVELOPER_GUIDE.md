@@ -68,6 +68,16 @@ bazel test //tests:all_tests
 bazel test //tests/e2e:vscode_smoke_e2e --test_output=errors
 ```
 
+The real Bazel owner fixture is opt-in (`manual`, `real-bazel` tags).
+Run it explicitly on a machine with Bazel on `PATH` and registry access:
+
+```bash
+bazel test --noreuse_sandbox_directories --test_output=errors //tests:integration_test_real_bazel_owners
+```
+
+If your registry access needs a proxy, forward the relevant environment
+variables with `--test_env=HTTPS_PROXY --test_env=HTTP_PROXY --test_env=NO_PROXY`.
+
 `tests/integration/` spawns a real `python -m server --stdio` subprocess and
 drives it through actual LSP requests (pytest-lsp)
 
@@ -214,9 +224,9 @@ stale after an edit that *should* have changed them, check:
 - For DIRECTORY/BAZEL mode, was the file saved, or is it relying on the
   open-buffer content path (`_read_file()` in `scope_strategies.py`)?
 - For BAZEL mode, is `ls.bazel_cache` (a `BazelManagerCache`) serving a
-  stale `bazel query` result? The parse worker clears discovery before
-  resolving open files again on configuration, workspace folder, or Bazel
-  graph changes, and on **TRLC: Parse All**. Check the server log for the
+  stale `bazel query` result? BUILD changes invalidate the affected package
+  and dependent closures. Configuration, workspace folder, module and
+  Starlark changes, and **TRLC: Parse All** refresh all discovery. Check the server log for the
   original query failure or partial-result warning. A timeout or Bazel exit
   status 32 retries only on a parse cycle after its backoff deadline.
 

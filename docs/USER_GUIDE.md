@@ -147,9 +147,28 @@ Discovery settings apply to files that are already open; no reopen is needed.
 - If a VS Code workspace folder is part of a Bazel workspace, its enclosing
   Bazel root is used even when the open file is under a nested `MODULE.bazel`.
   To use the nested workspace instead, open it as its own VS Code folder.
-- Use `Trlc Server > Bazel: Rule Classes` to add the actual Bazel rule class
-  (not the public macro name) for custom TRLC rules. Keep the existing entries
-  if the workspace also uses those rules.
+- A rule can own a file if it directly references the file's label in the
+  same Bazel package and its transitive dependencies include a source `.rsl`.
+  The nearest `BUILD` or `BUILD.bazel` determines the package; a file in
+  an ordinary subdirectory need not have a BUILD file of its own.
+- Custom rules, including private rules instantiated by a macro, work without
+  configuration. TRLC follows dependencies such as `spec` and `deps` into
+  other packages and repositories for parse inputs, but does not search those
+  packages for owners. `filegroup`, `genrule`, and `alias` are not owners.
+- Only source `.rsl` and `.trlc` files are parsed. Generated outputs are
+  not added to the scope, even if built separately. The extension never
+  builds outputs to discover a scope.
+- **Migrating from an older release:** remove any `trlcServer.bazel.ruleClasses`
+  override (User, Workspace, or Workspace Folder) to enable automatic
+  discovery. A configured list is still a strict filter on rule class names,
+  not on public macro names. Use the user setting
+  `trlcServer.bazel.ignoredOwnerClasses` if you only want to exclude classes.
+- By default, the owner with the fewest parse files wins, with ties broken by
+  target label. **TRLC: Select/Reset Bazel Owner** changes the choice for the
+  current file. Choices survive reload in VS Code workspace state, not in
+  `settings.json`. If the selected target is deleted, TRLC forgets the choice
+  and uses the next eligible owner, with one notice. The status bar shows
+  `owner k of N` for the published parse.
 - Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
   `WORKSPACE`, `WORKSPACE.bazel`, `MODULE.bazel`, `REPO.bazel`, and `.bzl`
   files) refresh discovery and can move open files into a different target
@@ -168,7 +187,8 @@ wording).
 | `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
 | `Trlc Server: Exclude Patterns` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
 | `Trlc Server > Bazel: Executable` | `bazel` | Path to the bazel executable for parseMode: bazel. |
-| `Trlc Server > Bazel: Rule Classes` | *(see package.json)* | Bazel rule class names (internal/private rule names from trlc.bzl) to include in parseMode: bazel discovery. Customize for third-party TRLC macros. |
+| `Trlc Server > Bazel: Rule Classes` (deprecated) | `null` | Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner. |
+| `Trlc Server > Bazel: Ignored Owner Classes` (user setting) | `[]` | Additional Bazel rule classes to exclude from automatic owner discovery. |
 | `Trlc Server > Bazel: Use Shared Server` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `Trlc Server > Bazel: Query Timeout Seconds` | `180` | Timeout (seconds) for a single 'bazel query' call. The first query against a fresh/cold Bazel server (the default unless useSharedServer is true) can take much longer than a warm-server query, especially on large repos or slow filesystems. |
 | `Trlc Server > Hover: Description Component` | `description` | Component name whose string value is shown on hover when hovering a reference to a record object (e.g. the target of a derived_from entry). Set to an empty string to disable. Only affects object instances - hovering a type/tuple/enum name always shows its own TRLC RSL doc comment, independent of this setting. |
@@ -191,6 +211,11 @@ Available via `F1` / Command Palette:
 - **TRLC: Show Files In Scope** — list every file in the active file's
   current parse scope; pick one to open it. Also reachable by clicking
   the scope status bar item.
+- **TRLC: Show Bazel Scope for Current File** — open the Output channel
+  with the Bazel root, eligible and excluded owners, rule classes and macros,
+  closure sizes, selected and published owners, and the last query outcome.
+- **TRLC: Select/Reset Bazel Owner** — pick another eligible owner for the
+  current file or restore the automatic choice.
 
 ## Troubleshooting
 
@@ -203,9 +228,11 @@ Available via `F1` / Command Palette:
   different folders: switch `Trlc Server: Parse Mode` to `directory`.
 - **Rename or "Find All References" missing results**: these require
   `Trlc Server: Parse Mode` set to `repo`.
-- **No TRLC targets or no owning target in `bazel` mode**: check the rule
-  classes setting and the target's `srcs`. Use **TRLC: Show Files In Scope**
-  to inspect its inputs once a scope is available.
+- **No owner or only excluded owners in `bazel` mode**: use **TRLC: Show Bazel
+  Scope for Current File**. Check that a rule in the file's package directly
+  references it, that the rule depends on a source `.rsl`, and that no
+  settings filters exclude the rule. Use **TRLC: Show Files In Scope** to
+  inspect the selected owner's inputs once a scope is published.
 - **Partial Bazel query results**: TRLC reports an excerpt of Bazel's error
   output and parses any usable inputs it found. A missing target is reported
   separately from a target with no TRLC inputs. Fix the Bazel error or target
