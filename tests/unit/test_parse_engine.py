@@ -22,15 +22,16 @@
 # pylint: disable=missing-class-docstring,missing-function-docstring
 # Test classes are thin scenario groupings; each test method documents
 # its own scenario via a Given/When/Then docstring or inline comment.
-# pylint: disable=protected-access  # verify the configured source-manager constructor argument
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
 
+from server.context_store import ContextStore
 from server.parse_engine import ParseEngine, _diagnostics_changed
 from server.server_config import ParseMode, ServerConfig
+from server.token_utils import uri_from_file
 
 
 def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
@@ -41,31 +42,53 @@ def _diag(message="msg", line=0, col=0, severity=DiagnosticSeverity.Error):
 
 
 @pytest.mark.parametrize("parse_mode", list(ParseMode))
-@pytest.mark.parametrize("verify_mode", [False, True])
-def test_source_manager_receives_verify_setting_for_every_parse_mode(
-    parse_mode, verify_mode
+def test_verify_toggle_changes_diagnostics_for_unchanged_inputs(
+    tmp_path, parse_mode
 ):
+    schema = tmp_path / "verify_demo.rsl"
+    content = """\
+package VerifyDemo
+
+type Reading {
+    divisor Integer
+}
+
+checks Reading {
+    10 / divisor > 0, "result must be positive"
+}
+"""
+    schema.write_text(content, encoding="utf-8")
+    uri = uri_from_file(str(schema))
+    scope_id = tmp_path.as_uri()
+
     ls = MagicMock()
-    config = ServerConfig(parse_mode=parse_mode, verify_mode=verify_mode)
-    ls.get_config_for_uri.return_value = config
-    factory = MagicMock()
-    vmh = MagicMock()
-    engine = ParseEngine(
-        ls,
-        message_handler_factory=lambda: vmh,
-        vsm_factory=factory,
+    ls.store = ContextStore()
+    ls.get_config_for_uri.return_value = ServerConfig(
+        parse_mode=parse_mode, verify_mode=False
     )
-
-    _, _, actual_config = engine._create_vsm("file:///sample.rsl")
-
-    factory.assert_called_once_with(
-        vmh,
-        ls.fh,
-        ls,
-        verify_mode=verify_mode,
-        exclude_patterns=(),
+    engine = ParseEngine(ls)
+    ls.store.add_file(
+        # Reuse the engine's normal context factory without starting its thread.
+        # pylint: disable-next=protected-access
+        scope_id, uri, content, lambda: engine._new_context(scope_id, uri)
     )
-    assert actual_config is config
+    context = ls.store.get_context_for_uri(uri)
+
+    def discover(vsm, *_args):
+        assert vsm.register_file(str(schema), content)
+
+    with patch("server.parse_engine.get_scope_strategy") as strategy:
+        strategy.return_value.discover.side_effect = discover
+        for verify_mode in (False, True, False):
+            ls.get_config_for_uri.return_value = ServerConfig(
+                parse_mode=parse_mode, verify_mode=verify_mode
+            )
+            engine.validate()
+            result = context.snapshot()
+            assert result.vsm.verify_mode is verify_mode
+            assert {d.code for d in result.diagnostics[uri]} == (
+                {"vcg-div-by-zero"} if verify_mode else set()
+            )
 
 
 class TestDiagnosticsChanged:

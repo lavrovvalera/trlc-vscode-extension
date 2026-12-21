@@ -847,6 +847,7 @@ class _ControllableFakeVSM:
     and so can never accidentally look "unchanged"."""
 
     process_calls = 0  # class-level: shared across every instance built
+    verify_mode = False
 
     def __init__(self, signature, all_files=None):
         self._signature = signature
