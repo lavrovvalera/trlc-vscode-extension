@@ -19,6 +19,8 @@
  * ----------------------------------------------------------------------- */
 "use strict";
 
+import type { ScopeSourceOrigin } from "./scopeSource";
+
 /**
  * Pure formatting for the TRLC status bar item — deliberately has no
  * `vscode` import (not even type-only) so it can be unit-tested with plain
@@ -31,6 +33,7 @@
 export interface ScopeStatus {
     scopeId: string;
     parseMode: string;
+    scopeSourceOrigin?: ScopeSourceOrigin;
     verifyMode: boolean;
     fileCount: number;
     openFileCount: number;
@@ -61,6 +64,9 @@ export interface StatusBarDisplay {
 }
 
 function scopeTooltip(status: ScopeStatus): string {
+    if (!status.scopeId) {
+        return "No scope has been published. Run TRLC: Show Bazel Scope for Current File for details.";
+    }
     const lines = [
         `TRLC parse scope: ${status.scopeId}`,
         `Parse mode: ${status.parseMode}`,
@@ -75,6 +81,14 @@ function scopeTooltip(status: ScopeStatus): string {
     }
     if (status.bazelOwner) {
         lines.push(`Bazel owner: ${status.bazelOwner.label} (${ownerPosition(status.bazelOwner)})`);
+    }
+    if (status.scopeSourceOrigin) {
+        const origins = {
+            auto: "automatic detection",
+            chosen: "local workspace choice",
+            setting: "trlcServer.parseMode setting",
+        };
+        lines.push(`Scope source: ${origins[status.scopeSourceOrigin]}`);
     }
     return lines.join("\n");
 }
@@ -101,6 +115,7 @@ export function formatStatusBarDisplay(
             tooltip: "This file is not part of any active TRLC parse scope yet.",
         };
     }
+    const origin = status.scopeSourceOrigin ? ` · ${status.scopeSourceOrigin}` : "";
     if (status.fallbackReason) {
         // The configured mode (e.g. "bazel") didn't actually run this cycle
         // — the only remaining fallback reason is "no Bazel workspace found",
@@ -109,15 +124,30 @@ export function formatStatusBarDisplay(
         // configured, not what ran).
         const fileWord = status.fileCount === 1 ? "file" : "files";
         return {
-            text: `$(warning) TRLC: directory (${status.parseMode} fallback) · ${status.fileCount} ${fileWord}`,
+            text: `$(warning) TRLC: directory (${status.parseMode} fallback)${origin} · ${status.fileCount} ${fileWord}`,
             tooltip: scopeTooltip(status),
         };
     }
     const icon = status.errorCount > 0 ? "$(error)" : status.warningCount > 0 ? "$(warning)" : "$(check)";
     const fileWord = status.fileCount === 1 ? "file" : "files";
     const owner = status.bazelOwner ? ` · ${ownerPosition(status.bazelOwner)}` : "";
+    const sourceNames: Partial<Record<string, string>> = {
+        bazel: status.bazelOwner ? `Bazel ${status.bazelOwner.label}` : "Bazel",
+        repo: "Folder",
+        directory: "Directory",
+        workspace: "Open files",
+    };
+    const source = status.scopeSourceOrigin
+        ? sourceNames[status.parseMode] ?? status.parseMode
+        : status.parseMode;
+    if (!status.scopeId) {
+        return {
+            text: `$(circle-outline) TRLC: ${source}${origin} · no scope`,
+            tooltip: scopeTooltip(status),
+        };
+    }
     return {
-        text: `${icon} TRLC: ${status.parseMode} · ${status.fileCount} ${fileWord}${owner}`,
+        text: `${icon} TRLC: ${source}${origin} · ${status.fileCount} ${fileWord}${owner}`,
         tooltip: scopeTooltip(status),
     };
 }

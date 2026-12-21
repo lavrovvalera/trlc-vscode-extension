@@ -130,6 +130,22 @@ def test_explain_distinguishes_pending_selection_from_published_scope(
 
 
 class TestScopeStatus:
+    def test_unbound_bazel_file_reports_source_without_a_published_owner(
+        self, fake_ls, scope_status_fn
+    ):
+        uri = "file:///open.trlc"
+        fake_ls.fh.update_files(uri, "")
+        fake_ls.config = replace(
+            fake_ls.config,
+            parse_mode=ParseMode.BAZEL,
+            scope_source_origin="chosen",
+        )
+        status = scope_status_fn(fake_ls, status_mod.ScopeStatusParams(uri))
+        assert status["parseMode"] == "bazel"
+        assert status["scopeSourceOrigin"] == "chosen"
+        assert status["scopeId"] == ""
+        assert not status.get("bazelOwner")
+
     def test_returns_none_for_uri_outside_any_scope(
         self, fake_ls, scope_status_fn
     ):

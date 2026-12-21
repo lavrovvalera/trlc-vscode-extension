@@ -8,6 +8,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Default TRLC parse mode to `auto`. It uses open files and schemas until
+  the user accepts a detected Bazel source or chooses folder files locally.
 - Discover eligible Bazel owners automatically, including macro-wrapped
   private rules and external schemas. Inspect, select, or reset an open file's
   owner without editing settings. The former `bazel.ruleClasses` setting is

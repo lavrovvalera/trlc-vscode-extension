@@ -246,10 +246,15 @@ class TrlcLanguageServer(LanguageServer):
                 if discovery.selected
                 else "no eligible owner remains"
             )
+            reason_text = (
+                "no longer exists"
+                if discovery.outcome == "missingTarget"
+                else "no longer owns this file as an eligible target"
+            )
             self.window_show_message(
                 ShowMessageParams(
                     type=MessageType.Warning,
-                    message=f"TRLC: Bazel target {discovery.removed} no longer exists; {fallback}.",
+                    message=f"TRLC: Bazel target {discovery.removed} {reason_text}; {fallback}.",
                 )
             )
             self.bazel_cache.update_scope_warning(uri, None)

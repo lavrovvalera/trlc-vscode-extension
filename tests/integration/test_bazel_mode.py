@@ -62,7 +62,7 @@ from server.parse_guard import normalize_fs_path
 
 from .conftest import initialize_params, server_env
 from .content import BAZEL_INVALID_TRLC, BAZEL_TYPES_RSL, BAZEL_VALID_TRLC
-from .fake_bazel_main import FAIL_MARKER_NAME, SECOND_OWNER
+from .fake_bazel_main import FAIL_MARKER_NAME, QUERY_MARKER_NAME, SECOND_OWNER
 from .lsp_helpers import (
     clear_diagnostics,
     open_document,
@@ -345,8 +345,52 @@ async def test_overlapping_owner_cannot_overwrite_open_file_diagnostics(
         await client.shutdown_session()
 
 
-async def test_switching_and_deleted_owner_reconcile_diagnostics(
+async def test_auto_waits_for_client_consent_before_querying(
     two_owner_workspace,
+):
+    workspace, uri, extra = two_owner_workspace
+    client = await _start_client(workspace, {uri: SECOND_OWNER})
+    try:
+        config = {**_bazel_config(), "parseMode": "auto"}
+        client.set_configuration(
+            config, section="trlcServer", scope_uri=workspace.as_uri()
+        )
+        open_document(client, uri, BAZEL_VALID_TRLC)
+        assert await wait_for_diagnostics(client, uri) == []
+        initial = await _request(client, SCOPE_STATUS_METHOD, uri)
+        assert (initial.parseMode, initial.scopeSourceOrigin) == (
+            "workspace",
+            "auto",
+        )
+        assert not (workspace / QUERY_MARKER_NAME).exists()
+        assert extra not in client.diagnostics
+
+        client.set_configuration(
+            {**config, "parseMode": "bazel", "scopeSourceOrigin": "auto"},
+            section="trlcServer",
+            scope_uri=workspace.as_uri(),
+        )
+        client.workspace_did_change_configuration(
+            types.DidChangeConfigurationParams(settings=None)
+        )
+        assert await wait_for_diagnostics(client, extra)
+        assert (workspace / QUERY_MARKER_NAME).is_file()
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+        published = await _request(client, SCOPE_STATUS_METHOD, uri)
+        assert published.scopeSourceOrigin == "auto"
+    finally:
+        await client.shutdown_session()
+
+
+@pytest.mark.parametrize(
+    ("graph", "outcome", "notice"),
+    [
+        ("", "missingTarget", "no longer exists"),
+        ("detached owner", "staleOwner", "no longer owns this file"),
+    ],
+)
+async def test_switching_and_stale_owner_reconcile_diagnostics(
+    two_owner_workspace, graph, outcome, notice
 ):
     workspace, uri, extra = two_owner_workspace
     client = await _start_client(workspace)
@@ -361,7 +405,7 @@ async def test_switching_and_deleted_owner_reconcile_diagnostics(
         await _assert_published_scope(client, workspace, uri, (2, 2), True)
 
         build = workspace / "pkg" / "BUILD.bazel"
-        build.write_text("", encoding="utf-8")
+        build.write_text(graph, encoding="utf-8")
         clear_diagnostics(client, extra)
         notification = client.wait_for_notification("trlc/bazelOwnerRemoved")
         client.workspace_did_change_watched_files(
@@ -377,12 +421,9 @@ async def test_switching_and_deleted_owner_reconcile_diagnostics(
         assert await wait_for_diagnostics(client, extra) == []
         await _assert_published_scope(client, workspace, uri, (1, 1), False)
         explained = await _request(client, BAZEL_SCOPE_METHOD, uri)
-        assert explained.outcome == "missingTarget"
+        assert explained.outcome == outcome
         assert explained.preferredOwner is None
-        assert (
-            sum("no longer exists" in msg.message for msg in client.messages)
-            == 1
-        )
+        assert sum(notice in msg.message for msg in client.messages) == 1
     finally:
         await client.shutdown_session()
 

@@ -113,6 +113,22 @@ def _count_by_severity(diagnostics: dict, severity: DiagnosticSeverity) -> int:
     )
 
 
+def _unbound_bazel_status(ls: ServerProtocol, uri: str, config):
+    if config.parse_mode != ParseMode.BAZEL or uri not in ls.fh.snapshot():
+        return None
+    return {
+        "scopeId": "",
+        "parseMode": ParseMode.BAZEL.value,
+        "scopeSourceOrigin": config.scope_source_origin,
+        "verifyMode": config.verify_mode,
+        "fileCount": 0,
+        "openFileCount": 1,
+        "errorCount": 0,
+        "warningCount": 0,
+        "fallbackReason": None,
+    }
+
+
 def register(server: "ServerProtocol") -> None:
     """Register the ``trlc/scopeStatus``/``trlc/scopeFiles`` requests on
     *server*."""
@@ -183,23 +199,26 @@ def register(server: "ServerProtocol") -> None:
         not opened yet) — the client hides its status bar item in that case.
         """
         context = ls.get_context_for_uri(params.uri)
-        if context is None:
-            return None
-
         config = ls.get_config_for_uri(params.uri)
+        if context is None:
+            return _unbound_bazel_status(ls, params.uri, config)
+
         # Verification and diagnostics must describe the same parse.
         result = context.snapshot()
         owner = result.bazel_owners.get(params.uri)
         if context.parse_mode == ParseMode.BAZEL and not (
             owner or result.fallback_reason
         ):
-            return None
+            return _unbound_bazel_status(ls, params.uri, config)
 
+        mode = result.parse_mode or config.parse_mode
+        if mode == ParseMode.AUTO:
+            mode = ParseMode.WORKSPACE
         return {
             "scopeId": context.scope_id,
-            "parseMode": (
-                ParseMode.BAZEL.value if owner else config.parse_mode.value
-            ),
+            "parseMode": (ParseMode.BAZEL.value if owner else mode.value),
+            "scopeSourceOrigin": result.scope_source_origin
+            or config.scope_source_origin,
             "verifyMode": result.vsm.verify_mode,
             "fileCount": len(result.vsm.all_files),
             "openFileCount": ls.store.open_file_count(context),

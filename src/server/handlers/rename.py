@@ -70,7 +70,7 @@ def _reject_if_workspace_mode(ls, file_config) -> Optional[WorkspaceEdit]:
     parses open files + includes, so it can't be trusted to find every
     reference. Returns an empty edit (having already warned) when so, else
     ``None``."""
-    if file_config.parse_mode is not ParseMode.WORKSPACE:
+    if file_config.parse_mode not in (ParseMode.AUTO, ParseMode.WORKSPACE):
         return None
     ls.window_show_message(
         ShowMessageParams(

@@ -74,12 +74,14 @@ _DEPS_XML = """<?xml version="1.0"?>
 #: whose presence in the queried workspace root makes every query fail,
 #: simulating a broken Bazel setup.
 FAIL_MARKER_NAME = ".fake_bazel_fail"
+QUERY_MARKER_NAME = ".fake_bazel_queried"
 SECOND_OWNER = "//pkg:other_requirements"
 
 
 def main() -> int:
     """Serve one canned query response, or fail if FAIL_MARKER_NAME is present."""
     cwd = Path.cwd()
+    (cwd / QUERY_MARKER_NAME).touch()
     if (cwd / FAIL_MARKER_NAME).exists():
         sys.stderr.write(
             "ERROR: no such package 'pkg': BUILD file not found\n"
@@ -88,7 +90,8 @@ def main() -> int:
 
     query = sys.argv[sys.argv.index("query") + 1]
     pkg = cwd / "pkg"
-    second = (pkg / "BUILD.bazel").read_text(encoding="utf-8") == "two owners"
+    graph = (pkg / "BUILD.bazel").read_text(encoding="utf-8")
+    second = graph == "two owners"
     if query == 'deps("//pkg:feature_requirements")':
         sys.stdout.write(
             _DEPS_XML.format(
@@ -114,7 +117,7 @@ def main() -> int:
             f'<query><rule class="_wrapped" name="{SECOND_OWNER}"/></query>'
         )
     elif query == f'deps("{SECOND_OWNER}")':
-        if not second:
+        if not second and graph != "detached owner":
             sys.stdout.write("<query/>")
             sys.stderr.write(
                 f"ERROR: Skipping '{SECOND_OWNER}': no such target\n"

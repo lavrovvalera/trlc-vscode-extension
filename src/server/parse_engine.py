@@ -402,7 +402,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     def _build_vsm(self, scope_id: str, sample_uri: str):
         """Create a fresh VSM for *scope_id* and run file discovery.
 
-        Returns ``(vmh, vsm, fallback_reason)`` with all inputs registered
+        Returns ``(vmh, vsm, fallback_reason, config)`` with all inputs registered
         but **not** yet parsed — the caller decides whether ``vsm.process()``
         is needed based on the input signature. ``fallback_reason`` is
         whatever :meth:`~server.scope_strategies.ScopeStrategy.discover`
@@ -422,7 +422,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             discovery = getattr(ls, "bazel_discovery", {}).get(sample_uri)
             if discovery and (closure := discovery.selected_closure()):
                 strategy.register_closure(vsm, ls, closure.files)
-                return vmh, vsm, None
+                return vmh, vsm, None, config
         scope_root = strategy.scope_root(scope_id, sample_uri)
         try:
             fallback_reason = strategy.discover(
@@ -430,7 +430,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             )
         except BazelUnavailable:
             return None
-        return vmh, vsm, fallback_reason
+        return vmh, vsm, fallback_reason, config
 
     # One careful sequential atomic-swap + diagnostic-diff pass; splitting
     # it risks the ordering the comments below call out as load-bearing.
@@ -454,7 +454,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             # entirely so its previously-published ParseResult (if any)
             # stays live instead of being swapped for an empty one.
             return
-        vmh, vsm, fallback_reason = built
+        vmh, vsm, fallback_reason, config = built
 
         # Reuse the last parse only if both inputs and verification agree.
         signature = (vsm.verify_mode, vsm.compute_input_signature())
@@ -498,6 +498,8 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             diagnostics=new_diagnostic_state,
             fallback_reason=fallback_reason,
             bazel_owners=self._bazel_owner_positions(context),
+            parse_mode=config.parse_mode,
+            scope_source_origin=config.scope_source_origin,
         )
 
         # Record the signature only after a successful process()+swap, so a

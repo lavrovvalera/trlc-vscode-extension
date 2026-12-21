@@ -795,8 +795,8 @@ class TestCmdParseAll:
         server,
         handlers,  # pylint: disable=unused-argument  # fixture triggers handler registration as side effect
     ):
-        # Given: a default config and a folder config, neither in REPO mode
-        server.apply_config(ServerConfig(parse_mode=ParseMode.WORKSPACE))
+        # Given: a default auto config and a folder config, neither in REPO mode
+        server.apply_config(ServerConfig(parse_mode=ParseMode.AUTO))
         server.apply_config(
             ServerConfig(parse_mode=ParseMode.DIRECTORY), FOLDER_URI
         )

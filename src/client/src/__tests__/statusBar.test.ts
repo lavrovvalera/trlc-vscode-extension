@@ -24,6 +24,72 @@ import type { Memento } from "vscode";
 
 import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
 import { formatStatusBarDisplay, ScopeStatus, toScopeFileItems } from "../statusBarFormat";
+import { detectScopeSources, localScopeSource, scopeConfiguration, ScopeSourcePrompt } from "../scopeSource";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+function workspaceState(): Memento {
+    const values = new Map<string, unknown>();
+    function get<T>(key: string): T | undefined;
+    function get<T>(key: string, fallback: T): T;
+    function get<T>(key: string, fallback?: T): T | undefined {
+        return values.has(key) ? values.get(key) as T : fallback;
+    }
+    return {
+        keys: () => [...values.keys()],
+        get,
+        update: async (key, value) => { values.set(key, value); },
+    };
+}
+
+describe("scope source configuration", () => {
+    it("merges local choice over explicit settings over automatic fallback", () => {
+        const defaults = { parseMode: "auto", verify: false, bazel: { executable: "bazel" } };
+        const settings = { globalValue: "repo", workspaceFolderValue: "directory" } as const;
+        assert.deepStrictEqual(scopeConfiguration(defaults, undefined, undefined), {
+            ...defaults, scopeSourceOrigin: "auto",
+        });
+        assert.deepStrictEqual(scopeConfiguration(defaults, undefined, settings), {
+            ...defaults, parseMode: "directory", scopeSourceOrigin: "setting",
+        });
+        assert.deepStrictEqual(scopeConfiguration(defaults, { mode: "repo", origin: "chosen" }, settings), {
+            ...defaults, parseMode: "repo", scopeSourceOrigin: "chosen",
+        });
+        assert.strictEqual(defaults.parseMode, "auto");
+    });
+
+    it("detects markers without invoking Bazel or changing any settings", async () => {
+        const root = mkdtempSync(join(tmpdir(), "trlc-source-"));
+        try {
+            const folder = join(root, "project");
+            mkdirSync(folder);
+            assert.deepStrictEqual(detectScopeSources(folder), []);
+            writeFileSync(join(root, "MODULE.bazel"), "");
+            const candidates = detectScopeSources(folder);
+            assert.deepStrictEqual(candidates, ["bazel"]);
+            const state = workspaceState();
+            const offer = new ScopeSourcePrompt();
+            let prompts = 0;
+            assert.strictEqual(await offer.offer(state, folder, candidates, "workspace", async () => {
+                assert.fail("Explicit mode should suppress detection prompt");
+            }), false);
+            const later = async () => { prompts++; return "later" as const; };
+            assert.strictEqual(await offer.offer(state, folder, candidates, undefined, later), false);
+            assert.strictEqual(await offer.offer(state, folder, candidates, undefined, later), false);
+            assert.strictEqual(prompts, 1);
+            assert.deepStrictEqual(state.keys(), []);
+            assert.strictEqual(scopeConfiguration({}, localScopeSource(state, folder), undefined).parseMode, "auto");
+            assert.strictEqual(await new ScopeSourcePrompt().offer(state, folder, candidates, undefined, async () => "bazel"), true);
+            assert.deepStrictEqual(localScopeSource(state, folder), { mode: "bazel", origin: "auto" });
+            assert.strictEqual(scopeConfiguration({}, localScopeSource(state, folder), undefined).parseMode, "bazel");
+            assert.strictEqual(scopeConfiguration({}, localScopeSource(state, root), undefined).parseMode, "auto");
+            assert.strictEqual(await new ScopeSourcePrompt().offer(state, folder, candidates, undefined, later), false);
+        } finally {
+            rmSync(root, { recursive: true });
+        }
+    });
+});
 
 function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
     return {
@@ -40,6 +106,13 @@ function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
 }
 
 describe("formatStatusBarDisplay", () => {
+    it("shows the published source and how it was selected", () => {
+        const display = formatStatusBarDisplay({ active: false }, status({
+            parseMode: "bazel", scopeSourceOrigin: "auto", bazelOwner: { index: 1, count: 2, label: "//pkg:owner" },
+        }));
+        assert.match(display.text, /Bazel \/\/pkg:owner · auto.*owner 1 of 2/);
+        assert.match(display.tooltip, /Scope source: auto/);
+    });
     it("shows the position and label of the published Bazel owner", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
             parseMode: "bazel", bazelOwner: { index: 2, count: 3, label: "//pkg:other" },

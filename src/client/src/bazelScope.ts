@@ -36,6 +36,7 @@ const OUTCOME_TEXT = {
     failed: "Bazel query failed",
     partial: "Partial Bazel query result",
     missingTarget: "Bazel target no longer exists",
+    staleOwner: "Saved Bazel owner is no longer eligible",
     success: "Bazel query succeeded",
 };
 

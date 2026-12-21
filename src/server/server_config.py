@@ -28,11 +28,13 @@ populated from the VS Code extension configuration JSON.
 import enum
 import re
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Literal, Tuple
 
 
 class ParseMode(enum.Enum):
     """Controls which files are included in each TRLC parse cycle.
+
+    AUTO      — use WORKSPACE unless the client resolves a detected source.
 
     WORKSPACE — only the files currently open in the editor plus their
                 transitive RSL includes.  Fast; used for interactive editing.
@@ -50,6 +52,7 @@ class ParseMode(enum.Enum):
                 is auto-detected; requires a WORKSPACE/MODULE.bazel file.
     """
 
+    AUTO = "auto"
     WORKSPACE = "workspace"
     DIRECTORY = "directory"
     REPO = "repo"
@@ -58,6 +61,7 @@ class ParseMode(enum.Enum):
 
 #: A Starlark identifier used for a rule class.
 _VALID_RULE_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ScopeSourceOrigin = Literal["auto", "chosen", "setting"]
 
 
 @dataclass(frozen=True)
@@ -73,7 +77,8 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
     thread (see :func:`~server.parse_engine.ParseEngine._build_vsm`).
     """
 
-    parse_mode: ParseMode = ParseMode.WORKSPACE
+    parse_mode: ParseMode = ParseMode.AUTO
+    scope_source_origin: ScopeSourceOrigin = "auto"
     verify_mode: bool = True
     exclude_patterns: Tuple[str, ...] = ()
     #: Exclude patterns from :meth:`from_dict` that failed ``re.compile``.
@@ -110,7 +115,7 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         """Create a :class:`ServerConfig` from a raw workspace configuration
         dict as received from ``workspace/configuration``.
 
-        Keys: parseMode (directory/workspace/repo/bazel), verify,
+        Keys: parseMode (auto/directory/workspace/repo/bazel), verify,
         excludePatterns, bazel.executable, bazel.ruleClasses,
         bazel.useSharedServer, bazel.queryTimeoutSeconds,
         hover.descriptionComponent, logLevel.
@@ -120,22 +125,22 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         """
         raw_mode = d.get("parseMode")
         if not raw_mode:
-            legacy_parsing = d.get("parsing", "workspace")
-            _legacy_map = {
+            raw_mode = {
                 "partial": "workspace",
                 "full": "repo",
-            }
-            raw_mode = _legacy_map.get(
-                str(legacy_parsing).lower(), "workspace"
-            )
+            }.get(str(d.get("parsing", "")).lower(), "auto")
 
-        _mode_map = {
-            "directory": ParseMode.DIRECTORY,
-            "workspace": ParseMode.WORKSPACE,
-            "repo": ParseMode.REPO,
-            "bazel": ParseMode.BAZEL,
-        }
-        mode = _mode_map.get(str(raw_mode).lower(), ParseMode.WORKSPACE)
+        mode = next(
+            (
+                mode
+                for mode in ParseMode
+                if mode.value == str(raw_mode).lower()
+            ),
+            ParseMode.AUTO,
+        )
+        origin = d.get("scopeSourceOrigin")
+        if origin not in ("auto", "chosen", "setting"):
+            origin = "auto" if mode == ParseMode.AUTO else "setting"
         verify = d.get("verify")
         patterns = d.get("excludePatterns")
         bazel = d.get("bazel", {}) or {}
@@ -192,6 +197,7 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
 
         return cls(
             parse_mode=mode,
+            scope_source_origin=origin,
             verify_mode=bool(verify) if verify is not None else True,
             exclude_patterns=tuple(valid_patterns),
             invalid_patterns=tuple(invalid_patterns),

@@ -124,9 +124,9 @@
                 "trlcServer.parseMode": {
                     "scope": "resource",
                     "type": "string",
-                    "enum": ["workspace", "directory", "repo", "bazel"],
-                    "default": "workspace",
-                    "description": "Controls file discovery strategy. workspace: open files + includes (fast, interactive); directory: single directory non-recursive (monorepos); repo: all .rsl/.trlc files (needed for rename/references); bazel: Bazel TRLC targets (requires WORKSPACE/MODULE.bazel)."
+                    "enum": ["auto", "workspace", "directory", "repo", "bazel"],
+                    "default": "auto",
+                    "description": "Controls file discovery unless a local scope source is chosen. auto: offer Bazel when detected, otherwise use open files and schemas; workspace: open files and schemas; directory: current directory only; repo: all TRLC files in the workspace folder; bazel: Bazel target inputs."
                 },
                 "trlcServer.verify": {
                     "scope": "window",

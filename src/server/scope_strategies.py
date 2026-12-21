@@ -523,6 +523,7 @@ class BazelScopeStrategy:
 
 
 _STRATEGIES: Dict[ParseMode, ScopeStrategy] = {
+    ParseMode.AUTO: WorkspaceScopeStrategy(),
     ParseMode.WORKSPACE: WorkspaceScopeStrategy(),
     ParseMode.DIRECTORY: DirectoryScopeStrategy(),
     ParseMode.REPO: RepoScopeStrategy(),

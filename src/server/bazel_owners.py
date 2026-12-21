@@ -99,7 +99,7 @@ def select_owner(
     preferred: str | None,
     resolve: Callable[[str], BazelTargetClosure],
 ) -> OwnerDiscovery:
-    """Choose a usable owner, forgetting only proven-deleted preferences."""
+    """Choose a usable owner, forgetting definitively stale preferences."""
     eligible = discovery.eligible
     preferred_is_eligible = any(
         owner.target.label == preferred for owner in eligible
@@ -112,6 +112,7 @@ def select_owner(
     )
     if preferred is None or preferred_is_eligible:
         return result
+    stale = replace(result, outcome="staleOwner", removed=preferred)
     candidate = next(
         (
             owner
@@ -129,6 +130,8 @@ def select_owner(
                 detail=candidate.query_problem,
             )
             if candidate.missing
+            else stale
+            if candidate.query_problem is None and not discovery.direct_partial
             else result
         )
     if discovery.direct_partial or discovery.outcome == "failed":
@@ -152,7 +155,7 @@ def select_owner(
     return (
         replace(result, outcome="partial", detail=closure.warning)
         if closure.warning
-        else result
+        else stale
     )
 
 

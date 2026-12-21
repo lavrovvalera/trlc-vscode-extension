@@ -332,7 +332,11 @@ def _parse_all_config(config: ServerConfig) -> ServerConfig:
     cleared by ``ls.queue_event("parse_all")`` instead, forcing a fresh
     `bazel query` on next parse).
     """
-    if config.parse_mode in (ParseMode.WORKSPACE, ParseMode.DIRECTORY):
+    if config.parse_mode in (
+        ParseMode.AUTO,
+        ParseMode.WORKSPACE,
+        ParseMode.DIRECTORY,
+    ):
         return dataclasses.replace(config, parse_mode=ParseMode.REPO)
     return config
 

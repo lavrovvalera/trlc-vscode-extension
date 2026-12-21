@@ -32,7 +32,7 @@
 "use strict";
 
 import * as path from "path";
-import { commands, ExtensionContext, ExtensionMode, LogOutputChannel, TextEditor, languages, window, workspace } from "vscode";
+import { commands, ExtensionContext, ExtensionMode, LogOutputChannel, TextEditor, Uri, languages, window, workspace } from "vscode";
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -44,6 +44,7 @@ import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
 import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
 import { toScopeFileItems } from "./statusBarFormat";
+import { detectScopeSources, explicitScopeMode, localScopeSource, scopeConfiguration, ScopeSourcePrompt, type ScopeMode } from "./scopeSource";
 import {
     BazelScopeInfo,
     describeOwner,
@@ -59,6 +60,7 @@ let statusRequest = 0;
 
 /** Matches trlc-language-configuration.json's `languages[0].id`. */
 const TRLC_LANGUAGE_ID = "TRLC";
+const scopeSourcePrompt = new ScopeSourcePrompt();
 /** Custom requests handled by server/handlers/status.py. */
 const SCOPE_STATUS_METHOD = "trlc/scopeStatus";
 const SCOPE_FILES_METHOD = "trlc/scopeFiles";
@@ -121,6 +123,24 @@ function getClientOptions(channel: LogOutputChannel, context: ExtensionContext):
             ),
         },
         middleware: {
+            workspace: {
+                configuration: async (params, token, next) => {
+                    const configs = await next(params, token);
+                    if (!Array.isArray(configs)) {
+                        return configs;
+                    }
+                    return configs.map((config, index) => {
+                        const item = params.items[index];
+                        if (item.section !== "trlcServer") {
+                            return config;
+                        }
+                        const resource = item.scopeUri ? Uri.parse(item.scopeUri) : undefined;
+                        const folder = resource && workspace.getWorkspaceFolder(resource);
+                        const choice = folder && localScopeSource(context.workspaceState, folder.uri.toString());
+                        return scopeConfiguration(config, choice, inspectParseMode(resource));
+                    });
+                },
+            },
             // Owns parse progress display via the status bar item instead of
             // the default transient toast — `next` is deliberately not
             // called. `statusBar` is assigned in activate() before the
@@ -139,6 +159,36 @@ function getClientOptions(channel: LogOutputChannel, context: ExtensionContext):
             },
         },
     };
+}
+
+function inspectParseMode(uri?: Uri) {
+    return workspace.getConfiguration("trlcServer", uri).inspect<ScopeMode | "auto">("parseMode");
+}
+
+async function offerDetectedScope(editor: TextEditor | undefined, context: ExtensionContext): Promise<void> {
+    if (!workspace.isTrusted || editor?.document.languageId !== TRLC_LANGUAGE_ID) {
+        return;
+    }
+    const folder = workspace.getWorkspaceFolder(editor.document.uri);
+    if (!folder || folder.uri.scheme !== "file") {
+        return;
+    }
+    const changed = await scopeSourcePrompt.offer(
+        context.workspaceState,
+        folder.uri.toString(),
+        detectScopeSources(folder.uri.fsPath),
+        explicitScopeMode(inspectParseMode(folder.uri)),
+        async () => {
+            const answer = await window.showInformationMessage(
+                "Bazel workspace detected. Use Bazel targets for TRLC?",
+                "Use Bazel", "Use folder files", "Later",
+            );
+            return answer === "Use Bazel" ? "bazel" : answer === "Use folder files" ? "repo" : "later";
+        },
+    );
+    if (changed) {
+        await client.sendNotification("workspace/didChangeConfiguration", { settings: null });
+    }
 }
 
 function updateStatusBarVisibility(editor: TextEditor | undefined): void {
@@ -420,6 +470,24 @@ export async function activate(context: ExtensionContext): Promise<void> {
     // Retries the request that registerStatusBar's initial call likely
     // skipped (client wasn't running yet at that point).
     void refreshScopeStatus(window.activeTextEditor);
+    const offerScope = (editor: TextEditor | undefined) => {
+        void offerDetectedScope(editor, context).catch(error => {
+            logger.error(`TRLC: Could not select a detected scope source: ${error}`, { notify: true });
+        });
+    };
+    context.subscriptions.push(
+        window.onDidChangeActiveTextEditor(offerScope),
+        workspace.onDidGrantWorkspaceTrust(() => offerScope(window.activeTextEditor)),
+        workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration("trlcServer.parseMode")) {
+                void client.sendNotification("workspace/didChangeConfiguration", { settings: null }).catch(error => {
+                    logger.error(`TRLC: Could not refresh the configured scope source: ${error}`, { notify: true });
+                });
+                offerScope(window.activeTextEditor);
+            }
+        }),
+    );
+    offerScope(window.activeTextEditor);
 }
 
 export function deactivate(): Thenable<void> {
