@@ -197,7 +197,9 @@ def register(server: "ServerProtocol") -> None:
 
         return {
             "scopeId": context.scope_id,
-            "parseMode": config.parse_mode.value,
+            "parseMode": (
+                ParseMode.BAZEL.value if owner else config.parse_mode.value
+            ),
             "verifyMode": result.vsm.verify_mode,
             "fileCount": len(result.vsm.all_files),
             "openFileCount": ls.store.open_file_count(context),

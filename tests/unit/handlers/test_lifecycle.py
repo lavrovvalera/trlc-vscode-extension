@@ -564,7 +564,8 @@ def test_rule_class_change_rebinds_previously_unowned_file(
                 server, DidChangeConfigurationParams(settings=None)
             )
         )
-    assert server.store.scope_id_for_uri(uri) == f"{folder_uri}:://:owner"
+    scope = server.store.scope_id_for_uri(uri)
+    assert scope.partition("\n")[0] == f"{folder_uri}:://:owner"
     assert manager.call_count == 2
 
 
@@ -607,7 +608,8 @@ def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
                     server, _watched_change(f"{folder_uri}/{graph_file}")
                 )
             assert (
-                server.store.scope_id_for_uri(uri) == f"{folder_uri}::{target}"
+                server.store.scope_id_for_uri(uri).partition("\n")[0]
+                == f"{folder_uri}::{target}"
             )
             assert server.store.get_context(previous) is None
             previous = server.store.scope_id_for_uri(uri)

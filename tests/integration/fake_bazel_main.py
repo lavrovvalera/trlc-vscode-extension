@@ -109,6 +109,10 @@ def main() -> int:
             if second
             else _QUERY_XML
         )
+    elif query == 'same_pkg_direct_rdeps("//pkg:extra.trlc")' and second:
+        sys.stdout.write(
+            f'<query><rule class="_wrapped" name="{SECOND_OWNER}"/></query>'
+        )
     elif query == f'deps("{SECOND_OWNER}")':
         if not second:
             sys.stdout.write("<query/>")

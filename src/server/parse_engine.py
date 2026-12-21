@@ -44,10 +44,10 @@ from lsprotocol.types import (
 from .bazel import BazelUnavailable
 from .message_handler import Vscode_Message_Handler
 from .parse_context import ParseContext, ParseResult
-from .scope_strategies import get_scope_strategy
+from .scope_strategies import BazelScopeStrategy, get_scope_strategy
 from .server_config import ParseMode
 from .source_manager import Vscode_Source_Manager
-from .token_utils import decode_scope_id, path_from_uri, uri_from_file
+from .token_utils import path_from_uri, uri_from_file
 
 if TYPE_CHECKING:
     from .server_protocol import ServerProtocol
@@ -288,7 +288,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 continue
             if old_scope:
                 self._remove_open_file(uri, removed)
+                removed.add(uri)
             if scope_id:
+                self._dirty_uris.add(uri)
                 ls.store.add_file(
                     scope_id,
                     uri,
@@ -364,11 +366,19 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             # A file can disappear from one target but stay in another.
             # Prefer its own open scope's diagnostics if still available.
             owner = ls.store.get_context_for_uri(uri)
-            diagnostics = owner.snapshot().diagnostics if owner else {}
+            diagnostics = owner.snapshot().diagnostics if owner else None
             ls.text_document_publish_diagnostics(
                 PublishDiagnosticsParams(
                     uri=uri,
-                    diagnostics=diagnostics.get(uri, retained.get(uri, [])),
+                    diagnostics=(
+                        diagnostics.get(uri, [])
+                        if diagnostics is not None
+                        else (
+                            []
+                            if uri in self._unbound_bazel_uris
+                            else retained.get(uri, [])
+                        )
+                    ),
                 )
             )
 
@@ -408,6 +418,11 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         ls = self._ls
         vmh, vsm, config = self._create_vsm(sample_uri)
         strategy = get_scope_strategy(config.parse_mode)
+        if isinstance(strategy, BazelScopeStrategy):
+            discovery = getattr(ls, "bazel_discovery", {}).get(sample_uri)
+            if discovery and (closure := discovery.selected_closure()):
+                strategy.register_closure(vsm, ls, closure.files)
+                return vmh, vsm, None
         scope_root = strategy.scope_root(scope_id, sample_uri)
         try:
             fallback_reason = strategy.discover(
@@ -502,12 +517,20 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         # unchanged (e.g. close-then-reopen of a clean file) still gets a
         # fresh publish so the client's view can't go stale.
         for uri, diagnostics in new_diagnostic_state.items():
+            owner_scope = ls.store.scope_id_for_uri(uri)
+            if context.parse_mode == ParseMode.BAZEL and (
+                uri in self._unbound_bazel_uris
+                or (owner_scope is not None and owner_scope != scope_id)
+            ):
+                continue
             prev = prev_diagnostic_state.get(uri)
             if (
                 prev is None
                 or _diagnostics_changed(prev, diagnostics)
                 or uri in dirty_uris
             ):
+                if owner_scope == scope_id:
+                    removed.discard(uri)
                 ls.text_document_publish_diagnostics(
                     PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics)
                 )
@@ -515,7 +538,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     def _bazel_owner_positions(self, context: ParseContext):
         if context.parse_mode != ParseMode.BAZEL:
             return {}
-        _, label = decode_scope_id(context.scope_id)
+        label = BazelScopeStrategy.target_label_from_scope_id(context.scope_id)
         discoveries = self._ls.bazel_discovery
         return {
             uri: position

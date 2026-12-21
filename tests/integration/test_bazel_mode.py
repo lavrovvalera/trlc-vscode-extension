@@ -34,6 +34,7 @@ not just each piece in isolation.
 # pylint: disable=redefined-outer-name  # pytest fixture names must match the fixture function name for injection
 
 import asyncio
+import shutil
 import sys
 import tempfile
 import urllib.parse
@@ -269,11 +270,11 @@ async def _request(client, method, uri, **fields):
     )
 
 
-def _open_bazel_file(client, workspace, uri):
+def _open_bazel_file(client, workspace, uri, source=BAZEL_VALID_TRLC):
     client.set_configuration(
         _bazel_config(), section="trlcServer", scope_uri=workspace.as_uri()
     )
-    open_document(client, uri, BAZEL_VALID_TRLC)
+    open_document(client, uri, source)
 
 
 async def _assert_published_scope(client, workspace, uri, position, has_extra):
@@ -289,6 +290,59 @@ async def _assert_published_scope(client, workspace, uri, position, has_extra):
     scope = await _request(client, SCOPE_STATUS_METHOD, uri)
     assert (scope.bazelOwner.index, scope.bazelOwner.count) == position
     assert scope.fallbackReason is None
+
+
+async def test_same_label_in_sibling_bazel_roots_stays_isolated(
+    bazel_workspace,
+):
+    parent = bazel_workspace.parent / "non_bazel"
+    first = Path(shutil.copytree(bazel_workspace, parent / "first"))
+    second = Path(shutil.copytree(bazel_workspace, parent / "second"))
+    first_uri = _make_uri(first / "pkg" / "example.trlc")
+    second_uri = _make_uri(second / "pkg" / "example.trlc")
+    client = await _start_client(parent)
+    try:
+        _open_bazel_file(client, parent, first_uri)
+        assert await wait_for_diagnostics(client, first_uri) == []
+        _open_bazel_file(client, parent, second_uri)
+        assert await wait_for_diagnostics(client, second_uri) == []
+        await _assert_published_scope(client, first, first_uri, (1, 1), False)
+        await _assert_published_scope(
+            client, second, second_uri, (1, 1), False
+        )
+    finally:
+        await client.shutdown_session()
+
+
+async def test_overlapping_owner_cannot_overwrite_open_file_diagnostics(
+    two_owner_workspace,
+):
+    workspace, uri, extra = two_owner_workspace
+    pkg = workspace / "pkg"
+    source = "package Types\nLink example { target = other }\n"
+    other = "package Types\nMyRecord other { x = 1 }\n"
+    (pkg / "types.rsl").write_text(
+        BAZEL_TYPES_RSL + "\ntype Link { target MyRecord }\n", encoding="utf-8"
+    )
+    (pkg / "example.trlc").write_text(source, encoding="utf-8")
+    (pkg / "extra.trlc").write_text(other, encoding="utf-8")
+    client = await _start_client(workspace)
+    try:
+        _open_bazel_file(client, workspace, uri, source)
+        original = await wait_for_diagnostics(client, uri)
+        assert any("other" in diagnostic.message for diagnostic in original)
+        _open_bazel_file(client, workspace, extra, other)
+        assert await wait_for_diagnostics(client, extra) == []
+        await _assert_published_scope(client, workspace, extra, (1, 1), True)
+        assert list(client.diagnostics[uri]) == original
+        clear_diagnostics(client, uri)
+        assert await _request(
+            client, SET_BAZEL_OWNER_METHOD, uri, label=SECOND_OWNER
+        )
+        assert await wait_for_diagnostics(client, uri) == []
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+    finally:
+        await client.shutdown_session()
 
 
 async def test_switching_and_deleted_owner_reconcile_diagnostics(

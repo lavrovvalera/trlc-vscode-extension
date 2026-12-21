@@ -56,6 +56,7 @@ class OwnerDiscovery:
     detail: str | None = None
     selected: str | None = None
     removed: str | None = None
+    direct_partial: bool = False
 
     @property
     def eligible(self) -> tuple[OwnerCandidate, ...]:
@@ -71,6 +72,17 @@ class OwnerDiscovery:
             if owner.target.label == self.selected:
                 return OwnerPosition(owner.target.label, index, len(eligible))
         return None
+
+    def selected_closure(self) -> BazelTargetClosure | None:
+        """Return the same closure that qualified the selected owner."""
+        return next(
+            (
+                owner.closure
+                for owner in self.eligible
+                if owner.target.label == self.selected
+            ),
+            None,
+        )
 
 
 @dataclass(frozen=True)
@@ -119,11 +131,7 @@ def select_owner(
             if candidate.missing
             else result
         )
-    if discovery.outcome not in (
-        "success",
-        "noOwner",
-        "excludedOwners",
-    ):
+    if discovery.direct_partial or discovery.outcome == "failed":
         return result
     # A rule can still exist even though it no longer directly owns the file.
     try:
@@ -133,7 +141,7 @@ def select_owner(
             result,
             outcome="missingTarget",
             removed=preferred,
-            detail=str(error),
+            detail="\n".join(filter(None, (str(error), result.detail))),
         )
     except BazelUnavailable as error:
         return replace(
@@ -194,7 +202,11 @@ def discover_owners(
     else:
         outcome = "excludedOwners" if candidates else "noOwner"
     return OwnerDiscovery(
-        root, outcome, candidates, "\n".join(problems) or None
+        root,
+        outcome,
+        candidates,
+        "\n".join(problems) or None,
+        direct_partial=warning is not None,
     )
 
 

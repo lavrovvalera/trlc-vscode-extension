@@ -76,7 +76,7 @@ from .scope_strategies import (
 )
 from .server_config import ServerConfig
 from .server_protocol import HandlerModule
-from .token_utils import folder_for_uri, path_from_uri
+from .token_utils import folder_for_uri, normalize_fs_path, path_from_uri
 
 LOGGER = logging.getLogger(__name__)
 
@@ -188,8 +188,18 @@ class TrlcLanguageServer(LanguageServer):
         # invokes it).
         strategy = get_scope_strategy(config.parse_mode)
         return strategy.scope_id(
-            uri, folder_uri, config, lambda: self._resolve_bazel_target(uri)
+            uri,
+            folder_uri,
+            config,
+            lambda: TrlcLanguageServer._bazel_scope_segment(self, uri),
         )
+
+    def _bazel_scope_segment(self, uri: str) -> Optional[str]:
+        label = self._resolve_bazel_target(uri)
+        discovery = self.bazel_discovery.get(uri)
+        if label and discovery and discovery.root:
+            return f"{label}\n{normalize_fs_path(discovery.root)}"
+        return label
 
     def _resolve_bazel_target(self, uri: str) -> Optional[str]:
         """Resolve the best package-local owner for an open file."""

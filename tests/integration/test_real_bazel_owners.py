@@ -24,11 +24,21 @@
 
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from server.bazel import BazelClient, BazelTargetManager
+import pytest
+
+from server.bazel import (
+    BazelClient,
+    BazelTargetManager,
+    BazelTargetNotFoundError,
+)
 from server.bazel_owners import discover_owners
-from server.server_config import ServerConfig
+from server.language_server import TrlcLanguageServer
+from server.server_config import ParseMode, ServerConfig
 
 
 def _make_workspace(tmp_path):
@@ -61,11 +71,11 @@ def requirements(name, srcs):
     _private_requirements(name = name, srcs = srcs, spec = "@schema//:types.rsl")
 """,
         "nested/MODULE.bazel": 'module(name = "nested")\n',
-        "nested/item.trlc": "package Example\n",
-        "extra.trlc": "package Example\n",
+        "nested/item.trlc": 'package Example\nItem First { text = "OK" }\n',
+        "extra.trlc": "package Example\nItem Second { text = 42 }\n",
         "schema/MODULE.bazel": 'module(name = "schema", version = "1.0")\n',
         "schema/BUILD.bazel": 'exports_files(["types.rsl"])\n',
-        "schema/types.rsl": "package Example\n",
+        "schema/types.rsl": "package Example\ntype Item { text String }\n",
     }
     for relative, content in fixture.items():
         path = workspace / relative
@@ -99,7 +109,7 @@ def test_real_bazel_discovers_private_macro_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(client, "_run_bazel_query_xml", capture)
     try:
         manager = BazelTargetManager(client, str(workspace))
-        discovery = discover_owners(manager, str(opened), ServerConfig())
+        discovery = _bind_open_file(manager, workspace, opened)
         assert discovery.outcome == "success"
         owners = discovery.owners
         ignored = discover_owners(
@@ -135,6 +145,7 @@ def test_real_bazel_discovers_private_macro_owner(tmp_path, monkeypatch):
         assert queries[0] == 'same_pkg_direct_rdeps("//:nested/item.trlc")'
         assert set(queries[1:]) == {'deps("//:small")', 'deps("//:large")'}
         assert len(queries) == 3
+        _assert_deleted_owner(manager, workspace)
     finally:
         subprocess.run(
             [executable, f"--output_base={output_base}", "shutdown"],
@@ -142,3 +153,42 @@ def test_real_bazel_discovers_private_macro_owner(tmp_path, monkeypatch):
             check=True,
             timeout=60,
         )
+
+
+def _assert_deleted_owner(manager, workspace):
+    build = workspace / "BUILD.bazel"
+    build.write_text(
+        "".join(
+            line
+            for line in build.read_text(encoding="utf-8").splitlines(True)
+            if 'name = "large"' not in line
+        ),
+        encoding="utf-8",
+    )
+    manager.invalidate(str(build))
+    with pytest.raises(BazelTargetNotFoundError):
+        manager.files_for_target("//:large")
+
+
+def _bind_open_file(manager, workspace, opened):
+    config = ServerConfig(parse_mode=ParseMode.BAZEL)
+    server = SimpleNamespace(
+        workspace=SimpleNamespace(folders={workspace.as_uri(): Mock()}),
+        get_config_for_uri=lambda _: config,
+        work_done_progress=Mock(),
+        bazel_cache=Mock(),
+        bazel_discovery={},
+        bazel_selections={},
+    )
+    server._resolve_bazel_target = partial(
+        TrlcLanguageServer._resolve_bazel_target, server
+    )
+    server._report_bazel_discovery = partial(
+        TrlcLanguageServer._report_bazel_discovery, server
+    )
+    uri = opened.as_uri()
+    with patch(
+        "server.language_server.resolve_bazel_manager", return_value=manager
+    ):
+        assert TrlcLanguageServer.uri_to_scope_id(server, uri)
+    return server.bazel_discovery[uri]

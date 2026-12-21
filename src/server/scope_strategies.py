@@ -389,18 +389,15 @@ class BazelScopeStrategy:
             pass
 
     @staticmethod
-    def _target_label_from_scope_id(scope_id: str) -> Optional[str]:
+    def target_label_from_scope_id(scope_id: str) -> Optional[str]:
         """Recover the Bazel target label this scope was resolved to, if any.
 
-        A BAZEL scope_id's segment is either a target label (set by
-        :meth:`scope_id` when the file resolves to an owning target) or a
-        plain directory path (its own fallback for a file not owned by any
-        target). Target labels are the only segment shape that starts with
-        ``//`` — that's the sole distinguishing signal available here.
+        An owning target's segment starts with the label, followed by the
+        resolved root. The directory fallback uses a plain path instead.
         """
         _folder_uri, segment = decode_scope_id(scope_id)
         if segment and segment.startswith("//"):
-            return segment
+            return segment.partition("\n")[0]
         return None
 
     @staticmethod
@@ -432,7 +429,7 @@ class BazelScopeStrategy:
         ls: "TrlcLanguageServer",
         scope_id: str,
     ) -> list[str]:
-        target_label = self._target_label_from_scope_id(scope_id)
+        target_label = self.target_label_from_scope_id(scope_id)
         if not target_label:
             self._warn_and_skip(
                 ls, scope_id, "File is not part of any Bazel TRLC target"
@@ -484,10 +481,19 @@ class BazelScopeStrategy:
 
             files = self._target_files(manager, ls, scope_id)
 
+        self.register_closure(vsm, ls, files)
+        return None
+
+    def register_closure(
+        self,
+        vsm: Vscode_Source_Manager,
+        ls: "TrlcLanguageServer",
+        files: list[str],
+    ) -> None:
+        """Register the source files from a resolved closure."""
         open_by_path = _open_buffers_by_path(ls)
         for src_path in files:
             self._register_source(src_path, vsm, open_by_path)
-        return None
 
     def scope_id(
         self,
@@ -496,16 +502,10 @@ class BazelScopeStrategy:
         _config: ServerConfig,
         resolve_bazel_target: Callable[[], Optional[str]],
     ) -> Optional[str]:
-        """One scope per owning Bazel target; degrades to a directory-scoped
-        id both when *uri* just isn't owned by any target, and when this
-        folder isn't a Bazel workspace at all
-        (:class:`~server.bazel.BazelWorkspaceNotFoundError` — a mixed
-        workspace can have plain, non-Bazel folders alongside Bazel ones).
-        Falls back to no scope at all (``None``) only when Bazel itself is
-        genuinely unavailable (workspace found, but broken) — the caller
-        (did_open) already treats a ``None`` scope_id as "not part of any
-        active scope", same as a uri outside every workspace folder, so the
-        file gets no context until Bazel is fixed and reparsed."""
+        """Select a Bazel scope, or a directory scope outside Bazel roots.
+
+        A file in a Bazel workspace stays unbound if no usable owner exists.
+        """
         try:
             target_label = resolve_bazel_target()
         except BazelWorkspaceNotFoundError:
@@ -518,14 +518,7 @@ class BazelScopeStrategy:
         return encode_scope_id(folder_uri, directory)
 
     def scope_root(self, _scope_id: str, sample_uri: str) -> str:
-        """*sample_uri*'s directory, not *scope_id*'s own segment — a BAZEL
-        scope_id's segment is a Bazel target label (see :meth:`scope_id`),
-        not a filesystem path. ``discover()`` needs a real directory:
-        ``BazelClient.find_bazel_workspace`` walks up from it to locate the
-        workspace root (re-querying every target itself rather than
-        trusting the scope's own label), and the directory-mode fallback
-        path lists it directly if the query fails. The directory of the
-        file that triggered this scope's discovery satisfies both."""
+        """Return the directory used by the non-Bazel fallback."""
         return os.path.dirname(path_from_uri(sample_uri))
 
 
