@@ -505,11 +505,18 @@ doesn't show another popup until it changes, the problem clears, or
 | Selected target definitively disappeared | Explain the missing label; discard the saved choice and notify once when falling back. Incomplete queries alone do not remove a preference. |
 | Unusable dependency query | Report the reason and skip the target for this cycle. |
 
-The client reads per-file choices from VS Code workspace state and sends them
-in LSP initialization options before `didOpen`. Selection/reset requests queue
-a rebind without clearing the graph caches. Explain reads the worker's last
-discovery without running Bazel; the status bar reads the owner rank from the
-parse result rather than from pending choices.
+The client stores source choices per workspace folder and owner overrides per
+file in VS Code `workspaceState`. Configuration middleware injects the
+effective `parseMode` into `workspace/configuration`; the server protocol
+remains unchanged. The client detects Bazel marker files without invoking
+Bazel, and asks for consent before resolving `auto` to Bazel. A local picker
+choice takes precedence over an explicitly configured mode, which takes
+precedence over automatic detection. Source changes send
+`workspace/didChangeConfiguration`, causing open files to rebind; owner
+selection/reset requests queue worker events without clearing graph caches.
+Explain reads the worker's last discovery without running Bazel; the status
+bar reads the owner rank and source origin from the published parse result
+rather than from pending choices.
 
 ---
 
@@ -570,7 +577,7 @@ legacy `parsing: "partial"/"full"` mapping:
 ```python
 @dataclass(frozen=True)
 class ServerConfig:
-    parse_mode: ParseMode = ParseMode.WORKSPACE
+    parse_mode: ParseMode = ParseMode.AUTO
     verify_mode: bool = True
     exclude_patterns: Tuple[str, ...] = ()
     invalid_patterns: Tuple[str, ...] = ()   # excludePatterns entries that failed re.compile

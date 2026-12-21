@@ -8,12 +8,13 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
-- Default TRLC parse mode to `auto`. It uses open files and schemas until
-  the user accepts a detected Bazel source or chooses folder files locally.
+- Default TRLC parse mode to `auto`. The VS Code extension detects Bazel
+  workspaces without running Bazel and asks once per workspace before using
+  Bazel targets; other choices are stored locally, not in repository settings.
 - Discover eligible Bazel owners automatically, including macro-wrapped
-  private rules and external schemas. Inspect, select, or reset an open file's
-  owner without editing settings. The former `bazel.ruleClasses` setting is
-  now a deprecated optional strict filter.
+  private rules and external schemas. Use **TRLC: Select Scope Source…** or
+  the status bar to select a source or owner. The former `bazel.ruleClasses`
+  setting is now a deprecated optional strict filter.
 - Complete missing local and inherited record fields with assignment snippets.
 - Show declared types, optionality, and schema documentation on field hover.
 - Added native workspace symbol search for TRLC records by name or qualified name.

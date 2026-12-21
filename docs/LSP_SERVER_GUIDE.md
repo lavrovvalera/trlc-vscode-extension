@@ -55,7 +55,7 @@ if not configs.trlc then
       root_dir = lspconfig.util.root_pattern('.git'),
       settings = {
         trlcServer = {
-          parseMode = 'workspace',
+          parseMode = 'auto',
           verify = true,
         },
       },
@@ -86,7 +86,7 @@ canonical source for all of these:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `parseMode` | `string` | `"workspace"` | Controls file discovery strategy. `workspace`: open files + includes (fast, interactive); `directory`: single directory non-recursive (monorepos); `repo`: all `.rsl`/`.trlc` files (needed for rename/references); `bazel`: Bazel TRLC targets (requires WORKSPACE/MODULE.bazel). |
+| `parseMode` | `string` | `"auto"` | Controls file discovery unless a local scope source is chosen. `auto`: the VS Code extension offers Bazel when detected, otherwise uses open files and schemas; `workspace`: open files and schemas; `directory`: current directory only; `repo`: all TRLC files in the workspace folder; `bazel`: Bazel target inputs. The server itself resolves `auto` to `workspace`; the VS Code extension resolves consent and sends the effective mode. |
 | `verify` | `boolean` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
 | `excludePatterns` | `string[]` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
 | `bazel.executable` | `string` | `"bazel"` | Path to the bazel executable for `parseMode: bazel`. |
