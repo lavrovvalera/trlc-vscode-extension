@@ -20,20 +20,61 @@
 """Hover handler."""
 
 from typing import Optional
+from urllib.parse import unquote
 
 import trlc.ast
 from lsprotocol.types import (
     TEXT_DOCUMENT_HOVER,
     Hover,
+    MarkupContent,
+    MarkupKind,
     TextDocumentPositionParams,
 )
+from trlc.lexer import Source_Reference, Token
 
 from ..server_protocol import ServerProtocol
 from ..token_utils import (
     get_location,
     resolve_identifier_at_position,
     resolve_unresolved_record_reference,
+    uri_from_file,
 )
+
+
+def _type_label(declared_type: trlc.ast.Type) -> str:
+    if isinstance(declared_type, trlc.ast.Array_Type):
+        upper = declared_type.upper_bound
+        limit = "*" if upper is None else str(upper)
+        element = declared_type.element_type
+        assert (
+            element is not None
+        )  # Declared arrays always have an element type.
+        return (
+            f"{_type_label(element)} [{declared_type.lower_bound} .. {limit}]"
+        )
+    if isinstance(declared_type, trlc.ast.Union_Type):
+        return "[" + ", ".join(map(_type_label, declared_type.types)) + "]"
+    if isinstance(declared_type, trlc.ast.Concrete_Type):
+        return declared_type.fully_qualified_name()
+    return declared_type.name
+
+
+def _component_contents(
+    ls: ServerProtocol, token: Token, component: trlc.ast.Composite_Component
+) -> Optional[MarkupContent]:
+    if token.ast_link is None:
+        return None
+    location = component.location
+    if isinstance(location, Source_Reference):
+        uri = unquote(uri_from_file(location.file_name))
+        doc = ls.workspace.text_documents.get(uri)
+        if doc is not None and doc.source != location.lexer.content:
+            return None
+    optional = "yes" if component.optional else "no"
+    text = f"Type: {_type_label(component.n_typ)}\nOptional: {optional}"
+    if component.description:
+        text += f"\n\n{component.description}"
+    return MarkupContent(kind=MarkupKind.PlainText, value=text)
 
 
 def _record_object_description(ast_obj, component_name: str) -> Optional[str]:
@@ -70,9 +111,10 @@ def register(server: "ServerProtocol") -> None:
     def hover(ls, params: TextDocumentPositionParams):
         """
         Provides user defined description from Record_Type, Tuple_Type,
-        Composite_Component, Enumeration_Type and Enumeration_Literal_Spec at
+        Enumeration_Type and Enumeration_Literal_Spec at
         the identifier token at a given cursor position associated with the
-        described AST object. For a reference to a Record_Object instance
+        described AST object. Linked components show their declared schema.
+        For a reference to a Record_Object instance
         (e.g. a name used in a derived_from list), shows the value of its
         configured description component instead (see
         :func:`_record_object_description` and
@@ -104,6 +146,13 @@ def register(server: "ServerProtocol") -> None:
 
         tok_loc = get_location(cur_tok)
         tok_rng = tok_loc.range
+        if isinstance(ast_obj, trlc.ast.Composite_Component):
+            contents = _component_contents(ls, cur_tok, ast_obj)
+            return (
+                None
+                if contents is None
+                else Hover(contents=contents, range=tok_rng)
+            )
 
         config = ls.get_config_for_uri(params.text_document.uri)
         desc = _record_object_description(

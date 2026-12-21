@@ -36,7 +36,7 @@ needed).
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Protocol
+from typing import Any, Callable, Dict, Mapping, Protocol
 
 from pygls.workspace.position_codec import PositionCodec
 
@@ -63,6 +63,10 @@ class WorkspaceProtocol(Protocol):  # pylint: disable=too-few-public-methods  # 
     @property
     def position_codec(self) -> PositionCodec:
         """Encoding negotiated with the LSP client."""
+
+    @property
+    def text_documents(self) -> Mapping[str, TextDocumentProtocol]:
+        """Currently open editor buffers indexed by percent-decoded URI."""
 
     # pylint: disable-next=missing-function-docstring  # Protocol stub
     def get_text_document(self, uri: str) -> TextDocumentProtocol: ...

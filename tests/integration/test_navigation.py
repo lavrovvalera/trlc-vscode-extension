@@ -23,9 +23,13 @@
 
 import urllib.parse
 
+from lsprotocol import types
+
 from .conftest import RSL_TEXT, TRLC_TEXT
 from .content import DESCRIBED_RSL_TEXT, DESCRIBED_TRLC_TEXT
 from .lsp_helpers import (
+    change_document,
+    clear_diagnostics,
     goto_definition,
     goto_type_definition,
     hover,
@@ -110,6 +114,50 @@ class TestHover:
         result = await hover(client, fake, line=0, col=0)
         # Then: no hover result is returned, not an error
         assert result is None
+
+    async def test_hover_shows_local_and_inherited_field_schema(
+        self, client, types_uri, sample_uri
+    ):
+        schema = """\
+package Types
+type Base { title "Label for display." optional String }
+type Item extends Base { count "Number of entries." Integer }
+"""
+        records = """\
+package Types
+Item example {
+    title = "Sample"
+    count = 2
+}
+"""
+        open_document(client, types_uri, schema, language_id="rsl")
+        open_document(client, sample_uri, records)
+        assert not any(
+            item.severity == types.DiagnosticSeverity.Error
+            for item in await wait_for_diagnostics(client, sample_uri)
+        )
+
+        for line, contents in (
+            (2, "Type: String\nOptional: yes\n\nLabel for display."),
+            (3, "Type: Integer\nOptional: no\n\nNumber of entries."),
+        ):
+            result = await hover(client, sample_uri, line=line, col=5)
+            assert result.contents == types.MarkupContent(
+                kind=types.MarkupKind.PlainText, value=contents
+            )
+            assert result.range == types.Range(
+                types.Position(line, 4), types.Position(line, 9)
+            )
+
+        clear_diagnostics(client, sample_uri)
+        change_document(
+            client, sample_uri, records.replace("title =", "other =")
+        )
+        assert any(
+            item.severity == types.DiagnosticSeverity.Error
+            for item in await wait_for_diagnostics(client, sample_uri)
+        )
+        assert await hover(client, sample_uri, line=2, col=5) is None
 
 
 # ─── Go to Type Definition ────────────────────────────────────────────────────
