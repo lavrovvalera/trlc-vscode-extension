@@ -68,9 +68,11 @@ checks Reading {
     )
     engine = ParseEngine(ls)
     ls.store.add_file(
-        # Reuse the engine's normal context factory without starting its thread.
+        scope_id,
+        uri,
+        content,
         # pylint: disable-next=protected-access
-        scope_id, uri, content, lambda: engine._new_context(scope_id, uri)
+        lambda: engine._new_context(scope_id, uri),
     )
     context = ls.store.get_context_for_uri(uri)
 
