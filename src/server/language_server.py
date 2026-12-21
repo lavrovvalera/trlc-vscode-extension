@@ -39,11 +39,16 @@ import logging
 import os
 from typing import Optional
 
-from lsprotocol.types import MessageType
+from lsprotocol.types import MessageType, ShowMessageParams
 from pygls.lsp.server import LanguageServer
 
-from .bazel import BazelManagerCache, BazelUnavailable, resolve_bazel_manager
-from .bazel_owners import OwnerDiscovery, discover_owners
+from .bazel import (
+    BazelManagerCache,
+    BazelUnavailable,
+    BazelWorkspaceNotFoundError,
+    resolve_bazel_manager,
+)
+from .bazel_owners import OwnerDiscovery, discover_owners, select_owner
 from .context_store import ContextStore
 from .file_handler import File_Handler
 from .handlers import (
@@ -99,6 +104,7 @@ class TrlcLanguageServer(LanguageServer):
         self.refs = ReferenceResolver()
         self.bazel_cache = BazelManagerCache()
         self.bazel_discovery: dict[str, OwnerDiscovery] = {}
+        self.bazel_selections: dict[str, str] = {}
         self.engine = ParseEngine(self)
 
     def _register_handlers(self) -> None:
@@ -193,14 +199,54 @@ class TrlcLanguageServer(LanguageServer):
         workspace_folder = path_from_uri(folder_uri) if folder_uri else None
         folder_path = os.path.dirname(file_path)
         with report_bazel_query_progress(self):
-            manager = resolve_bazel_manager(
-                self, folder_path, config, workspace_folder
+            try:
+                manager = resolve_bazel_manager(
+                    self, folder_path, config, workspace_folder
+                )
+            except BazelWorkspaceNotFoundError as error:
+                self.bazel_discovery[uri] = OwnerDiscovery(
+                    None, "noWorkspace", detail=str(error)
+                )
+                raise
+            except BazelUnavailable as error:
+                self.bazel_discovery[uri] = OwnerDiscovery(
+                    None, "failed", detail=str(error)
+                )
+                raise
+            discovery = select_owner(
+                discover_owners(manager, file_path, config),
+                self.bazel_selections.get(uri),
+                manager.files_for_target,
             )
-            discovery = discover_owners(manager, file_path, config)
         self.bazel_discovery[uri] = discovery
-        candidates = discovery.eligible
+        return self._report_bazel_discovery(uri, discovery)
+
+    def _report_bazel_discovery(
+        self, uri: str, discovery: OwnerDiscovery
+    ) -> str:
         reason = discovery.detail
-        if not candidates:
+        if discovery.removed:
+            self.bazel_selections.pop(uri, None)
+            self.protocol.notify(
+                status.BAZEL_OWNER_REMOVED_METHOD,
+                {"uri": uri, "label": discovery.removed},
+            )
+            fallback = (
+                f"using {discovery.selected} instead"
+                if discovery.selected
+                else "no eligible owner remains"
+            )
+            self.window_show_message(
+                ShowMessageParams(
+                    type=MessageType.Warning,
+                    message=f"TRLC: Bazel target {discovery.removed} no longer exists; {fallback}.",
+                )
+            )
+            self.bazel_cache.update_scope_warning(uri, None)
+            if not discovery.selected:
+                raise BazelUnavailable(reason)
+            return discovery.selected
+        if not discovery.selected:
             reason = reason or (
                 "File is not part of any Bazel TRLC target with a source schema"
                 if not discovery.owners
@@ -215,9 +261,9 @@ class TrlcLanguageServer(LanguageServer):
             if discovery.outcome == "failed"
             else MessageType.Warning,
         )
-        if not candidates:
+        if not discovery.selected:
             raise BazelUnavailable(reason)
-        return candidates[0].target.label
+        return discovery.selected
 
     def get_context_for_uri(self, uri: str) -> Optional[ParseContext]:
         """Get the parse context for a document URI.

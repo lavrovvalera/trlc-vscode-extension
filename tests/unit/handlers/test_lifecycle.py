@@ -36,6 +36,7 @@ lightweight stub of everything else (no live pygls transport needed).
 
 import asyncio
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
@@ -105,6 +106,7 @@ class LifecycleTestServer(HandlerRegistryMixin):
     fh: File_Handler = field(default_factory=File_Handler)
     bazel_cache: BazelManagerCache = field(default_factory=BazelManagerCache)
     bazel_discovery: dict = field(default_factory=dict)
+    bazel_selections: dict = field(default_factory=dict)
     work_done_progress: Any = field(default_factory=MagicMock)
     CONFIGURATION_SECTION: str = "trlcServer"  # pylint: disable=invalid-name  # ALL_CAPS class constant
     _events: list = field(default_factory=list)
@@ -519,6 +521,12 @@ def bazel_document(server, tmp_path, monkeypatch):
         server,
         "_resolve_bazel_target",
         lambda uri: TrlcLanguageServer._resolve_bazel_target(server, uri),
+    )
+    monkeypatch.setattr(
+        server,
+        "_report_bazel_discovery",
+        partial(TrlcLanguageServer._report_bazel_discovery, server),
+        raising=False,
     )
     return folder_uri, uri
 

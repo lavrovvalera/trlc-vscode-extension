@@ -107,6 +107,14 @@
             {
                 "command": "extension.showTrlcFilesInScope",
                 "title": "TRLC: Show Files In Scope"
+            },
+            {
+                "command": "extension.showTrlcBazelScope",
+                "title": "TRLC: Show Bazel Scope for Current File"
+            },
+            {
+                "command": "extension.selectTrlcBazelOwner",
+                "title": "TRLC: Select/Reset Bazel Owner"
             }
         ],
         "configuration": {

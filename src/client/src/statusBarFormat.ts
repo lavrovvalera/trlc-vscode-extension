@@ -46,6 +46,7 @@ export interface ScopeStatus {
      * it never surfaces here as a fallback. `null` when the configured
      * strategy ran normally. */
     fallbackReason: string | null;
+    bazelOwner?: { label: string; index: number; count: number } | null;
 }
 
 export interface ParsingState {
@@ -72,7 +73,14 @@ function scopeTooltip(status: ScopeStatus): string {
             `Fell back to directory-mode parsing: ${status.fallbackReason}`
         );
     }
+    if (status.bazelOwner) {
+        lines.push(`Bazel owner: ${status.bazelOwner.label} (${ownerPosition(status.bazelOwner)})`);
+    }
     return lines.join("\n");
+}
+
+function ownerPosition(owner: NonNullable<ScopeStatus["bazelOwner"]>): string {
+    return `owner ${owner.index} of ${owner.count}`;
 }
 
 /** Computes the status bar text/tooltip for one (parsing, status) pair. */
@@ -107,8 +115,9 @@ export function formatStatusBarDisplay(
     }
     const icon = status.errorCount > 0 ? "$(error)" : status.warningCount > 0 ? "$(warning)" : "$(check)";
     const fileWord = status.fileCount === 1 ? "file" : "files";
+    const owner = status.bazelOwner ? ` · ${ownerPosition(status.bazelOwner)}` : "";
     return {
-        text: `${icon} TRLC: ${status.parseMode} · ${status.fileCount} ${fileWord}`,
+        text: `${icon} TRLC: ${status.parseMode} · ${status.fileCount} ${fileWord}${owner}`,
         tooltip: scopeTooltip(status),
     };
 }

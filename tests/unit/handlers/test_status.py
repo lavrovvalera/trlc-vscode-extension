@@ -27,10 +27,13 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import pytest
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
 
+from server.bazel import BazelTarget, BazelTargetClosure
+from server.bazel_owners import OwnerCandidate, OwnerDiscovery, OwnerPosition
 from server.handlers import status as status_mod
 from server.parse_context import ParseResult
 from server.server_config import ParseMode
@@ -57,6 +60,73 @@ def scope_files_fn(fake_ls):
     """The registered trlc/scopeFiles handler."""
     status_mod.register(fake_ls)
     return fake_ls.get_handler(status_mod.SCOPE_FILES_METHOD)
+
+
+def test_explain_distinguishes_pending_selection_from_published_scope(
+    fake_ls, rsl_path
+):
+    uri = uri_from_file(rsl_path)
+    fake_ls.config = replace(fake_ls.config, parse_mode=ParseMode.BAZEL)
+    status_mod.register(fake_ls)
+    context = fake_ls.get_context_for_uri(uri)
+    context.parse_mode = ParseMode.BAZEL
+    context.result = replace(
+        context.snapshot(), bazel_owners={uri: OwnerPosition("//:old", 1, 2)}
+    )
+    fake_ls.bazel_discovery[uri] = OwnerDiscovery(
+        "/root",
+        "partial",
+        (
+            OwnerCandidate(
+                BazelTarget("//:new", "", "new", "_rule", macro="macro"),
+                BazelTargetClosure([rsl_path]),
+            ),
+            OwnerCandidate(
+                BazelTarget("//:decoy", "", "decoy", "filegroup"),
+                exclusion="Generic Bazel rule class",
+            ),
+        ),
+        detail="Some dependencies failed",
+        selected="//:new",
+    )
+    params = status_mod.ScopeStatusParams(uri)
+    explained = fake_ls.get_handler(status_mod.BAZEL_SCOPE_METHOD)(
+        fake_ls, params
+    )
+    assert explained["outcome"] == "partial"
+    assert explained["selectedOwner"] == "//:new"
+    assert explained["publishedOwner"] == "//:old"
+    assert explained["owners"] == [
+        {
+            "label": "//:new",
+            "ruleClass": "_rule",
+            "macro": "macro",
+            "closureSize": 1,
+            "exclusion": None,
+        },
+        {
+            "label": "//:decoy",
+            "ruleClass": "filegroup",
+            "macro": None,
+            "closureSize": None,
+            "exclusion": "Generic Bazel rule class",
+        },
+    ]
+    status = fake_ls.get_handler(status_mod.SCOPE_STATUS_METHOD)(
+        fake_ls, params
+    )
+    assert status["bazelOwner"] == {"label": "//:old", "index": 1, "count": 2}
+    select = fake_ls.get_handler(status_mod.SET_BAZEL_OWNER_METHOD)
+    with patch.object(fake_ls, "queue_event") as queue:
+        assert not select(
+            fake_ls, status_mod.BazelOwnerParams(uri, "//:decoy")
+        )
+        assert select(fake_ls, status_mod.BazelOwnerParams(uri, "//:new"))
+        assert select(fake_ls, status_mod.BazelOwnerParams(uri))
+        assert queue.call_args_list == [
+            call("bazel_owner", uri, "//:new"),
+            call("bazel_owner", uri, None),
+        ]
 
 
 class TestScopeStatus:

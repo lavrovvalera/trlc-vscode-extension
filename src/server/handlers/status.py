@@ -29,13 +29,18 @@ following the same ``ls``/``params`` handler shape as every standard
 """
 
 from dataclasses import dataclass
+from typing import TypedDict
 
-from lsprotocol.types import DiagnosticSeverity
+from lsprotocol.types import INITIALIZE, DiagnosticSeverity, InitializeParams
 
+from ..server_config import ParseMode
 from ..server_protocol import ServerProtocol
 
 SCOPE_STATUS_METHOD = "trlc/scopeStatus"
 SCOPE_FILES_METHOD = "trlc/scopeFiles"
+BAZEL_SCOPE_METHOD = "trlc/bazelScope"
+SET_BAZEL_OWNER_METHOD = "trlc/setBazelOwner"
+BAZEL_OWNER_REMOVED_METHOD = "trlc/bazelOwnerRemoved"
 
 
 @dataclass
@@ -44,6 +49,59 @@ class ScopeStatusParams:
     client's active document."""
 
     uri: str
+
+
+@dataclass
+class BazelOwnerParams:
+    """An explicit label, or null to restore default owner selection."""
+
+    uri: str
+    label: str | None = None
+
+
+class BazelOwnerInfo(TypedDict):
+    """One candidate in the explain response."""
+
+    label: str
+    ruleClass: str
+    macro: str | None
+    closureSize: int | None
+    exclusion: str | None
+
+
+class BazelScopeInfo(TypedDict):
+    """The latest discovery and the already-parsed owner, if any."""
+
+    root: str | None
+    outcome: str
+    detail: str | None
+    selectedOwner: str | None
+    publishedOwner: str | None
+    preferredOwner: str | None
+    owners: list[BazelOwnerInfo]
+
+
+def _initialize_bazel_owners(
+    ls: ServerProtocol, params: InitializeParams
+) -> None:
+    options = params.initialization_options
+    if not isinstance(options, dict):
+        return
+    selections = options.get("bazelOwners")
+    if not isinstance(selections, dict):
+        return
+    ls.bazel_selections.update(
+        {
+            uri: label
+            for uri, label in selections.items()
+            if isinstance(uri, str)
+            and uri.startswith("file:")
+            and isinstance(label, str)
+            and label.startswith("//")
+            and ":" in label
+            and not any(char in label for char in '"\\\n\r')
+        }
+    )
 
 
 def _count_by_severity(diagnostics: dict, severity: DiagnosticSeverity) -> int:
@@ -59,6 +117,65 @@ def register(server: "ServerProtocol") -> None:
     """Register the ``trlc/scopeStatus``/``trlc/scopeFiles`` requests on
     *server*."""
 
+    server.feature(INITIALIZE)(_initialize_bazel_owners)
+
+    @server.feature(BAZEL_SCOPE_METHOD)
+    def bazel_scope(ls, params: ScopeStatusParams) -> BazelScopeInfo | None:
+        """Return the last discovery; do not block on Bazel from LSP handlers."""
+        uri = params.uri
+        if ls.get_config_for_uri(uri).parse_mode != ParseMode.BAZEL:
+            return None
+        discovery = ls.bazel_discovery.get(uri)
+        if discovery is None:
+            return {
+                "root": None,
+                "outcome": "pending",
+                "detail": None,
+                "selectedOwner": None,
+                "publishedOwner": None,
+                "preferredOwner": ls.bazel_selections.get(uri),
+                "owners": [],
+            }
+        context = ls.get_context_for_uri(uri)
+        position = (
+            context.snapshot().bazel_owners.get(uri) if context else None
+        )
+        return {
+            "root": discovery.root,
+            "outcome": discovery.outcome,
+            "detail": discovery.detail,
+            "selectedOwner": discovery.selected,
+            "publishedOwner": position.label if position else None,
+            "preferredOwner": ls.bazel_selections.get(uri),
+            "owners": [
+                {
+                    "label": owner.target.label,
+                    "ruleClass": owner.target.rule_class,
+                    "macro": owner.target.macro,
+                    "closureSize": len(owner.closure.files)
+                    if owner.closure
+                    else None,
+                    "exclusion": owner.exclusion,
+                }
+                for owner in discovery.owners
+            ],
+        }
+
+    @server.feature(SET_BAZEL_OWNER_METHOD)
+    def set_bazel_owner(ls, params: BazelOwnerParams) -> bool:
+        """Schedule selection and diagnostic reconciliation on the worker."""
+        if ls.get_config_for_uri(params.uri).parse_mode != ParseMode.BAZEL:
+            return False
+        if params.label is not None:
+            discovery = ls.bazel_discovery.get(params.uri)
+            if discovery is None or not any(
+                owner.target.label == params.label
+                for owner in discovery.eligible
+            ):
+                return False
+        ls.queue_event("bazel_owner", params.uri, params.label)
+        return True
+
     @server.feature(SCOPE_STATUS_METHOD)
     def scope_status(ls, params: ScopeStatusParams):
         """Return the parse status of *params.uri*'s scope, or ``None`` if
@@ -72,6 +189,11 @@ def register(server: "ServerProtocol") -> None:
         config = ls.get_config_for_uri(params.uri)
         # Verification and diagnostics must describe the same parse.
         result = context.snapshot()
+        owner = result.bazel_owners.get(params.uri)
+        if context.parse_mode == ParseMode.BAZEL and not (
+            owner or result.fallback_reason
+        ):
+            return None
 
         return {
             "scopeId": context.scope_id,
@@ -86,6 +208,15 @@ def register(server: "ServerProtocol") -> None:
                 result.diagnostics, DiagnosticSeverity.Warning
             ),
             "fallbackReason": result.fallback_reason,
+            "bazelOwner": (
+                {
+                    "label": owner.label,
+                    "index": owner.index,
+                    "count": owner.count,
+                }
+                if owner
+                else None
+            ),
         }
 
     @server.feature(SCOPE_FILES_METHOD)

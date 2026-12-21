@@ -44,15 +44,27 @@ import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
 import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
 import { toScopeFileItems } from "./statusBarFormat";
+import {
+    BazelScopeInfo,
+    describeOwner,
+    formatBazelScope,
+    removeMissingBazelOwner,
+    storeBazelOwner,
+    storedBazelOwners,
+} from "./bazelScope";
 
 let client: LanguageClient;
 let statusBar: TrlcStatusBarItem;
+let statusRequest = 0;
 
 /** Matches trlc-language-configuration.json's `languages[0].id`. */
 const TRLC_LANGUAGE_ID = "TRLC";
 /** Custom requests handled by server/handlers/status.py. */
 const SCOPE_STATUS_METHOD = "trlc/scopeStatus";
 const SCOPE_FILES_METHOD = "trlc/scopeFiles";
+const BAZEL_SCOPE_METHOD = "trlc/bazelScope";
+const SET_BAZEL_OWNER_METHOD = "trlc/setBazelOwner";
+const BAZEL_OWNER_REMOVED_METHOD = "trlc/bazelOwnerRemoved";
 
 /** Shared by both the LSP client (protocol trace + server log-message
  * notifications) and this extension's own logger, so everything reads as
@@ -87,8 +99,9 @@ function syncTraceWithLogLevel(): void {
     void config.update("trace.server", "messages");
 }
 
-function getClientOptions(channel: LogOutputChannel): LanguageClientOptions {
+function getClientOptions(channel: LogOutputChannel, context: ExtensionContext): LanguageClientOptions {
     return {
+        initializationOptions: () => ({ bazelOwners: storedBazelOwners(context.workspaceState) }),
         // Register the server for plain text documents
         documentSelector: [
             { scheme: 'file', pattern: '**/*.rsl' },
@@ -149,14 +162,90 @@ async function refreshScopeStatus(editor: TextEditor | undefined): Promise<void>
     if (!client || !editor || editor.document.languageId !== TRLC_LANGUAGE_ID) {
         return;
     }
+    const request = ++statusRequest;
+    const uri = editor.document.uri.toString();
     try {
         const status = await client.sendRequest<ScopeStatus | null>(SCOPE_STATUS_METHOD, {
-            uri: editor.document.uri.toString(),
+            uri,
         });
-        statusBar.setStatus(status);
+        if (request === statusRequest && window.activeTextEditor?.document.uri.toString() === uri) {
+            statusBar.setStatus(status);
+        }
     } catch {
         // Server not ready yet, or the request isn't understood (older
         // server build) - keep showing the last known status.
+    }
+}
+
+async function currentBazelScope(): Promise<{ uri: string; info: BazelScopeInfo } | undefined> {
+    const editor = window.activeTextEditor;
+    if (!client || !editor || editor.document.languageId !== TRLC_LANGUAGE_ID) {
+        void window.showInformationMessage("TRLC: Open a .trlc/.rsl file to inspect its Bazel scope.");
+        return;
+    }
+    const uri = editor.document.uri.toString();
+    try {
+        const info = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri });
+        if (info) {
+            return { uri, info };
+        }
+        void window.showInformationMessage("TRLC: This file is not configured for Bazel parse mode.");
+    } catch (error) {
+        void window.showWarningMessage(`TRLC: Could not fetch the Bazel scope: ${error}`);
+    }
+    return undefined;
+}
+
+async function showBazelScope(channel: LogOutputChannel): Promise<void> {
+    const scope = await currentBazelScope();
+    if (scope) {
+        channel.appendLine(formatBazelScope(scope.uri, scope.info));
+        channel.show(true);
+    }
+}
+
+async function selectBazelOwner(context: ExtensionContext): Promise<void> {
+    const scope = await currentBazelScope();
+    if (!scope) {
+        return;
+    }
+    const { uri, info } = scope;
+    const owners = info.owners.filter(owner => owner.exclusion === null);
+    if (!owners.length && !info.preferredOwner) {
+        void window.showInformationMessage("TRLC: No eligible Bazel owners. See Show Bazel Scope for details.");
+        return;
+    }
+    const picked = await window.showQuickPick([
+        { label: "Reset to automatic selection", description: "", value: null },
+        ...owners.map(owner => ({
+            label: owner.label,
+            description: describeOwner(owner),
+            detail: owner.label === info.publishedOwner ? "Current parsed scope" : undefined,
+            value: owner.label,
+        })),
+    ], { placeHolder: "TRLC: Select an owner for this file" });
+    if (!picked) {
+        return;
+    }
+    const state = context.workspaceState;
+    const previous = storedBazelOwners(state)[uri] ?? null;
+    try {
+        await storeBazelOwner(state, uri, picked.value);
+        const accepted = await client.sendRequest<boolean>(SET_BAZEL_OWNER_METHOD, {
+            uri, label: picked.value,
+        });
+        if (!accepted) {
+            throw new Error("The choice is no longer eligible.");
+        }
+    } catch (error) {
+        try {
+            if ((storedBazelOwners(state)[uri] ?? null) === picked.value) {
+                await storeBazelOwner(state, uri, previous);
+            }
+        } catch (persistenceError) {
+            void window.showWarningMessage(`TRLC: Could not restore the previous Bazel owner: ${persistenceError}`);
+        }
+        void window.showWarningMessage(`TRLC: Could not change the Bazel owner: ${error}`);
     }
 }
 
@@ -243,7 +332,8 @@ function startLangServer(
     args: string[],
     cwd: string,
     pythonPath: string,
-    channel: LogOutputChannel
+    channel: LogOutputChannel,
+    context: ExtensionContext
 ): LanguageClient {
     const env = buildServerEnv(pythonPath, process.env);
     const serverOptions: ServerOptions = {
@@ -256,7 +346,7 @@ function startLangServer(
         "trlcServer",
         "TRLC Language Server",
         serverOptions,
-        getClientOptions(channel)
+        getClientOptions(channel, context)
     );
 }
 
@@ -276,7 +366,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
         commands.registerCommand("extension.showTrlcOutput", () => channel.show())
     );
     context.subscriptions.push(
-        commands.registerCommand("extension.showTrlcFilesInScope", showFilesInScope)
+        commands.registerCommand("extension.showTrlcFilesInScope", showFilesInScope),
+        commands.registerCommand("extension.showTrlcBazelScope", () => showBazelScope(channel)),
+        commands.registerCommand("extension.selectTrlcBazelOwner", () => selectBazelOwner(context))
     );
 
     let pythonInterpreter: string;
@@ -295,11 +387,20 @@ export async function activate(context: ExtensionContext): Promise<void> {
 
     if (context.extensionMode === ExtensionMode.Development) {
         logger.info("Activate server");
-        client = startLangServer(pythonInterpreter, ["-m", "server"], cwd, depsPath, channel);
+        client = startLangServer(pythonInterpreter, ["-m", "server"], cwd, depsPath, channel, context);
     } else {
         // Production - Client is going to run the server (for use within `.vsix` package)
-        client = startLangServer(pythonInterpreter, ["-O", "-m", "server"], cwd, depsPath, channel);
+        client = startLangServer(pythonInterpreter, ["-O", "-m", "server"], cwd, depsPath, channel, context);
     }
+
+    context.subscriptions.push(client.onNotification(
+        BAZEL_OWNER_REMOVED_METHOD,
+        ({ uri, label }: { uri: string; label: string }) => {
+            void removeMissingBazelOwner(context.workspaceState, uri, label).catch(error => {
+                logger.error(`TRLC: Could not forget the deleted Bazel owner: ${error}`, { notify: true });
+            });
+        }
+    ));
 
     // Created before client.start() so the middleware's handleWorkDoneProgress
     // (registered as part of client's options) always finds it set.

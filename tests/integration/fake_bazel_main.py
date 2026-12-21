@@ -74,6 +74,7 @@ _DEPS_XML = """<?xml version="1.0"?>
 #: whose presence in the queried workspace root makes every query fail,
 #: simulating a broken Bazel setup.
 FAIL_MARKER_NAME = ".fake_bazel_fail"
+SECOND_OWNER = "//pkg:other_requirements"
 
 
 def main() -> int:
@@ -86,8 +87,9 @@ def main() -> int:
         return 1
 
     query = sys.argv[sys.argv.index("query") + 1]
+    pkg = cwd / "pkg"
+    second = (pkg / "BUILD.bazel").read_text(encoding="utf-8") == "two owners"
     if query == 'deps("//pkg:feature_requirements")':
-        pkg = cwd / "pkg"
         sys.stdout.write(
             _DEPS_XML.format(
                 example_trlc=str(pkg / "example.trlc"),
@@ -95,7 +97,37 @@ def main() -> int:
             )
         )
     elif query == 'same_pkg_direct_rdeps("//pkg:example.trlc")':
-        sys.stdout.write(_QUERY_XML)
+        sys.stdout.write(
+            _QUERY_XML.replace(
+                "</query_result>",
+                (
+                    f'<rule class="_wrapped" name="{SECOND_OWNER}">'
+                    '<string name="generator_function" value="requirements"/>'
+                    "</rule></query_result>"
+                ),
+            )
+            if second
+            else _QUERY_XML
+        )
+    elif query == f'deps("{SECOND_OWNER}")':
+        if not second:
+            sys.stdout.write("<query/>")
+            sys.stderr.write(
+                f"ERROR: Skipping '{SECOND_OWNER}': no such target\n"
+            )
+            return 3
+        sys.stdout.write(
+            _DEPS_XML.format(
+                example_trlc=str(pkg / "example.trlc"),
+                types_rsl=str(pkg / "types.rsl"),
+            )
+            .replace("//pkg:feature_requirements", SECOND_OWNER)
+            .replace(
+                "</query_result>",
+                f'<source-file name="//pkg:extra.trlc" location="{pkg / "extra.trlc"}:1:1"/>'
+                "</query_result>",
+            )
+        )
     else:
         sys.stderr.write(f"Unexpected query: {query}\n")
         return 1

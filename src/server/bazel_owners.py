@@ -21,7 +21,7 @@
 """Qualify package-local Bazel owners using their resolved parse inputs."""
 
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .bazel import (
     BazelTarget,
@@ -50,10 +50,12 @@ class OwnerCandidate:
 class OwnerDiscovery:
     """Last query outcome for an opened file."""
 
-    root: str
+    root: str | None
     outcome: str
     owners: tuple[OwnerCandidate, ...] = ()
     detail: str | None = None
+    selected: str | None = None
+    removed: str | None = None
 
     @property
     def eligible(self) -> tuple[OwnerCandidate, ...]:
@@ -61,6 +63,89 @@ class OwnerDiscovery:
         return tuple(
             owner for owner in self.owners if owner.closure is not None
         )
+
+    def position(self) -> "OwnerPosition | None":
+        """Return the selected owner's one-based position among candidates."""
+        eligible = self.eligible
+        for index, owner in enumerate(eligible, 1):
+            if owner.target.label == self.selected:
+                return OwnerPosition(owner.target.label, index, len(eligible))
+        return None
+
+
+@dataclass(frozen=True)
+class OwnerPosition:
+    """An owner and its rank at the time its scope was parsed."""
+
+    label: str
+    index: int
+    count: int
+
+
+def select_owner(
+    discovery: OwnerDiscovery,
+    preferred: str | None,
+    resolve: Callable[[str], BazelTargetClosure],
+) -> OwnerDiscovery:
+    """Choose a usable owner, forgetting only proven-deleted preferences."""
+    eligible = discovery.eligible
+    preferred_is_eligible = any(
+        owner.target.label == preferred for owner in eligible
+    )
+    result = replace(
+        discovery,
+        selected=preferred
+        if preferred_is_eligible
+        else (eligible[0].target.label if eligible else None),
+    )
+    if preferred is None or preferred_is_eligible:
+        return result
+    candidate = next(
+        (
+            owner
+            for owner in discovery.owners
+            if owner.target.label == preferred
+        ),
+        None,
+    )
+    if candidate:
+        return (
+            replace(
+                result,
+                outcome="missingTarget",
+                removed=preferred,
+                detail=candidate.query_problem,
+            )
+            if candidate.missing
+            else result
+        )
+    if discovery.outcome not in (
+        "success",
+        "noOwner",
+        "excludedOwners",
+    ):
+        return result
+    # A rule can still exist even though it no longer directly owns the file.
+    try:
+        closure = resolve(preferred)
+    except BazelTargetNotFoundError as error:
+        return replace(
+            result,
+            outcome="missingTarget",
+            removed=preferred,
+            detail=str(error),
+        )
+    except BazelUnavailable as error:
+        return replace(
+            result,
+            outcome="partial" if eligible else "failed",
+            detail=str(error),
+        )
+    return (
+        replace(result, outcome="partial", detail=closure.warning)
+        if closure.warning
+        else result
+    )
 
 
 def discover_owners(

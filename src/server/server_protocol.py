@@ -42,6 +42,7 @@ from lsprotocol.types import Position
 from pygls.workspace.position_codec import PositionCodec
 
 from .bazel import BazelManagerCache
+from .bazel_owners import OwnerDiscovery
 from .context_store import ContextStore
 from .file_handler import File_Handler
 from .reference_resolver import ReferenceResolver
@@ -183,6 +184,8 @@ class ServerProtocol(
     fh: File_Handler
     refs: ReferenceResolver
     bazel_cache: BazelManagerCache
+    bazel_discovery: dict[str, OwnerDiscovery]
+    bazel_selections: dict[str, str]
     workspace: WorkspaceProtocol
     work_done_progress: Any  # pygls WorkDoneProgressManager
     CONFIGURATION_SECTION: str

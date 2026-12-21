@@ -20,7 +20,9 @@
 "use strict";
 
 import * as assert from "assert";
+import type { Memento } from "vscode";
 
+import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
 import { formatStatusBarDisplay, ScopeStatus, toScopeFileItems } from "../statusBarFormat";
 
 function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
@@ -38,10 +40,64 @@ function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
 }
 
 describe("formatStatusBarDisplay", () => {
+    it("shows the position and label of the published Bazel owner", () => {
+        const display = formatStatusBarDisplay({ active: false }, status({
+            parseMode: "bazel", bazelOwner: { index: 2, count: 3, label: "//pkg:other" },
+        }));
+        assert.strictEqual(display.text, "$(check) TRLC: bazel · 3 files · owner 2 of 3");
+        assert.match(display.tooltip, /\/\/pkg:other \(owner 2 of 3\)/);
+    });
     it("shows a spinner and percentage while parsing", () => {
         const display = formatStatusBarDisplay({ active: true, percentage: 42 }, null);
 
         assert.match(display.text, /^\$\(sync~spin\) TRLC: Parsing 42%$/);
+    });
+
+    describe("Bazel owner workspace state", () => {
+        it("restores per-file preferences and clears only the matching deleted choice", async () => {
+            const values = new Map<string, unknown>();
+            function get<T>(key: string): T | undefined;
+            function get<T>(key: string, fallback: T): T;
+            function get<T>(key: string, fallback?: T): T | undefined {
+                return values.has(key) ? values.get(key) as T : fallback;
+            }
+            const state: Memento = {
+                keys: () => [...values.keys()],
+                get,
+                update: async (key, value) => {
+                    if (value === undefined) {
+                        values.delete(key);
+                    } else {
+                        values.set(key, value);
+                    }
+                },
+            };
+            const a = "file:///ws/a.trlc";
+            const b = "file:///ws/b.trlc";
+            await storeBazelOwner(state, a, "//pkg:a");
+            await storeBazelOwner(state, b, "//pkg:b");
+            await removeMissingBazelOwner(state, a, "//pkg:previous");
+            assert.deepStrictEqual(storedBazelOwners(state), { [a]: "//pkg:a", [b]: "//pkg:b" });
+            await removeMissingBazelOwner(state, a, "//pkg:a");
+            assert.deepStrictEqual(storedBazelOwners(state), { [b]: "//pkg:b" });
+            await storeBazelOwner(state, b, null);
+            assert.deepStrictEqual(storedBazelOwners(state), {});
+        });
+
+        it("explains exclusions as well as the pending and published targets", () => {
+            const result = formatBazelScope("file:///ws/a.trlc", {
+                root: "/ws", outcome: "partial", detail: "Error loading a dependency",
+                selectedOwner: "//:new", publishedOwner: "//:old", preferredOwner: "//:new",
+                owners: [
+                    { label: "//:new", ruleClass: "_impl", macro: "wrapper", closureSize: 2, exclusion: null },
+                    { label: "//:group", ruleClass: "filegroup", macro: null, closureSize: null, exclusion: "Generic" },
+                ],
+            });
+            assert.match(result, /Partial Bazel query result/);
+            assert.match(result, /Published owner: \/\/:old/);
+            assert.match(result, /Eligible: \/\/:new \(_impl, macro wrapper; 2 parse files\)/);
+            assert.match(result, /Excluded: \/\/:group \(filegroup; Generic\)/);
+        });
     });
 
     it("shows a spinner without a percentage when none is reported", () => {

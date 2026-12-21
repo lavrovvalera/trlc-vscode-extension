@@ -26,6 +26,7 @@ scope-resolution half of the BAZEL parse mode."""
 
 # pylint: disable=protected-access  # tests legitimately access private members to verify internal state
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -73,6 +74,7 @@ class TestResolveBazelTarget:
             store=ContextStore(),
             bazel_cache=BazelManagerCache(),
             bazel_discovery={},
+            bazel_selections={},
             get_config_for_uri=lambda _uri: config or ServerConfig(),
             work_done_progress=SimpleNamespace(
                 create=lambda _token: None,
@@ -82,6 +84,9 @@ class TestResolveBazelTarget:
             shown_messages=[],
         )
         server.window_show_message = server.shown_messages.append
+        server._report_bazel_discovery = partial(
+            TrlcLanguageServer._report_bazel_discovery, server
+        )
         return server
 
     def test_resolves_to_the_owning_target_label(self, tmp_path):

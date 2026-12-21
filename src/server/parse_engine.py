@@ -47,7 +47,7 @@ from .parse_context import ParseContext, ParseResult
 from .scope_strategies import get_scope_strategy
 from .server_config import ParseMode
 from .source_manager import Vscode_Source_Manager
-from .token_utils import path_from_uri, uri_from_file
+from .token_utils import decode_scope_id, path_from_uri, uri_from_file
 
 if TYPE_CHECKING:
     from .server_protocol import ServerProtocol
@@ -247,12 +247,19 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             elif action == "bazel_build":
                 self._ls.bazel_cache.invalidate_build(path_from_uri(uri))
                 refresh = refresh or action
+            elif action == "bazel_owner":
+                if content is None:
+                    self._ls.bazel_selections.pop(uri, None)
+                else:
+                    self._ls.bazel_selections[uri] = content
+                refresh = refresh or action
             elif action == "delete":
                 self._ls.fh.delete_files(uri)
                 self._remove_open_file(uri, removed)
                 self._dirty_uris.discard(uri)
                 opened.discard(uri)
                 self._unbound_bazel_uris.discard(uri)
+                self._ls.bazel_discovery.pop(uri, None)
         return opened, refresh, removed
 
     def _remove_open_file(self, uri: str, removed: set[str]) -> None:
@@ -475,6 +482,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             vsm=vsm,
             diagnostics=new_diagnostic_state,
             fallback_reason=fallback_reason,
+            bazel_owners=self._bazel_owner_positions(context),
         )
 
         # Record the signature only after a successful process()+swap, so a
@@ -503,3 +511,16 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 ls.text_document_publish_diagnostics(
                     PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics)
                 )
+
+    def _bazel_owner_positions(self, context: ParseContext):
+        if context.parse_mode != ParseMode.BAZEL:
+            return {}
+        _, label = decode_scope_id(context.scope_id)
+        discoveries = self._ls.bazel_discovery
+        return {
+            uri: position
+            for uri in context.open_files
+            if (discovery := discoveries.get(uri)) is not None
+            and (position := discovery.position()) is not None
+            and position.label == label
+        }
