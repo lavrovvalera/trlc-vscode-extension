@@ -37,8 +37,6 @@ from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
-import trlc.errors
-import trlc.trlc
 from lsprotocol.types import (
     TEXT_DOCUMENT_HOVER,
     MarkupContent,
@@ -51,7 +49,11 @@ from lsprotocol.types import (
 from server.handlers import hover as hover_mod
 from server.server_config import ServerConfig
 from server.token_utils import uri_from_file
-from tests.unit.handlers.conftest import FakeLanguageServer, FakeVSM
+from tests.unit.handlers.conftest import (
+    FakeLanguageServer,
+    FakeVSM,
+    _parse_trlc,
+)
 
 
 def _hover_params(uri, line, col):
@@ -172,20 +174,10 @@ def req_parsed(tmp_path_factory):
     field, one FeatA instance, and a CompReq instance whose derived_from
     references FeatA by name."""
     tmp_dir = tmp_path_factory.mktemp("hover_req_parse")
-    rsl_file = os.path.join(str(tmp_dir), "req schema.rsl")
-    trlc_file = os.path.join(str(tmp_dir), "req.trlc")
-    with open(rsl_file, "w", encoding="utf-8") as f:
-        f.write(REQ_RSL)
-    with open(trlc_file, "w", encoding="utf-8") as f:
-        f.write(REQ_TRLC)
-
-    mh = trlc.errors.Message_Handler()
-    sm = trlc.trlc.Source_Manager(mh=mh, verify_mode=False)
-    sm.register_file(rsl_file)
-    sm.register_file(trlc_file)
-    sm.process()
-
-    return sm.stab, sm.all_files, trlc_file
+    stab, all_files, _, trlc_file = _parse_trlc(
+        REQ_RSL, "req schema.rsl", REQ_TRLC, "req.trlc", tmp_dir
+    )
+    return stab, all_files, trlc_file
 
 
 @pytest.fixture
@@ -213,6 +205,7 @@ def test_field_hover_shows_declared_schema(
     hover_mod.register(ls)
     request = ls.get_handler(TEXT_DOCUMENT_HOVER)
     result = request(ls, _hover_params(uri_from_file(trlc_file), line, 5))
+    assert result is not None
     expected = f"Type: {type_label}\nOptional: {optional}"
     if doc:
         expected += f"\n\n{doc}"
@@ -222,19 +215,25 @@ def test_field_hover_shows_declared_schema(
 def test_field_hover_does_not_use_stale_assignment_link(req_ls):
     ls, trlc_file = req_ls
     uri = uri_from_file(trlc_file)
+    params = _hover_params(uri, 10, 5)
+    hover_mod.register(ls)
+    request = ls.get_handler(TEXT_DOCUMENT_HOVER)
+    assert request(ls, params) is not None
+
     ls.workspace.get_text_document.side_effect = None
     ls.workspace.get_text_document.return_value.source = REQ_TRLC.replace(
         'summary = "Local summary."', 'unknown = "Local summary."'
     )
-    hover_mod.register(ls)
-    assert (
-        ls.get_handler(TEXT_DOCUMENT_HOVER)(ls, _hover_params(uri, 10, 5))
-        is None
-    )
+    assert request(ls, params) is None
 
 
 def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
     ls, trlc_file = req_ls
+    params = _hover_params(uri_from_file(trlc_file), 10, 5)
+    hover_mod.register(ls)
+    request = ls.get_handler(TEXT_DOCUMENT_HOVER)
+    assert request(ls, params) is not None
+
     schema_uri = unquote(
         uri_from_file(
             os.path.join(os.path.dirname(trlc_file), "req schema.rsl")
@@ -243,9 +242,7 @@ def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
     ls.workspace.text_documents[schema_uri] = SimpleNamespace(
         source=REQ_RSL.replace("optional String", "optional Integer")
     )
-    hover_mod.register(ls)
-    request = ls.get_handler(TEXT_DOCUMENT_HOVER)
-    assert request(ls, _hover_params(uri_from_file(trlc_file), 10, 5)) is None
+    assert request(ls, params) is None
 
 
 class TestHoverOnRecordObject:
