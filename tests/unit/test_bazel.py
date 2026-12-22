@@ -312,7 +312,7 @@ class TestRunBazel:
         )
         with patch("server.bazel.subprocess.run", return_value=result):
             owners, warning = client.direct_owners("//pkg:new.trlc")
-        assert owners == []
+        assert not owners
         assert "//other" in warning
 
 

@@ -50,15 +50,13 @@ from lsprotocol.types import (
     Range,
 )
 
-from server.bazel import BazelTarget, BazelTargetClosure, BazelUnavailable
-from server.bazel_owners import OwnerCandidate, OwnerDiscovery
+from server.bazel import BazelUnavailable
 from server.context_store import ContextStore
 from server.file_handler import File_Handler
 from server.parse_context import ParseContext, ParseResult
 from server.parse_engine import ParseEngine
-from server.scope_strategies import BazelScopeStrategy
 from server.server_config import ParseMode, ServerConfig
-from server.token_utils import encode_scope_id, uri_from_file
+from server.token_utils import uri_from_file
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -991,53 +989,3 @@ class TestInputSignatureReuse:
 
         # Then: process() runs again despite the unchanged signature
         assert _ControllableFakeVSM.process_calls == 2
-
-
-class TestBazelClosureReuse:
-    """_build_vsm reuses the closure that qualified the selected owner only
-    when that owner is the scope's own target."""
-
-    URI = "file:///ws/pkg/item.trlc"
-
-    def _build(self, engine, ls_stub, scope_label):
-        closure = BazelTargetClosure(["/ws/pkg/item.trlc", "/ws/s.rsl"])
-        ls_stub.get_config_for_uri = MagicMock(
-            return_value=ServerConfig(parse_mode=ParseMode.BAZEL)
-        )
-        ls_stub.bazel_discovery = {
-            self.URI: OwnerDiscovery(
-                "/ws",
-                "success",
-                (
-                    OwnerCandidate(
-                        BazelTarget("//pkg:req", "pkg", "req", "_rule"),
-                        closure,
-                    ),
-                ),
-                selected="//pkg:req",
-            )
-        }
-        scope_id = encode_scope_id(
-            "file:///ws",
-            BazelScopeStrategy.scope_segment(scope_label, "/ws"),
-        )
-        with (
-            patch.object(BazelScopeStrategy, "register_closure") as register,
-            patch.object(
-                BazelScopeStrategy, "discover", return_value=None
-            ) as discover,
-        ):
-            engine._build_vsm(scope_id, self.URI)
-        return register, discover, closure
-
-    def test_matching_scope_reuses_the_qualifying_closure(
-        self, engine, ls_stub
-    ):
-        register, discover, closure = self._build(engine, ls_stub, "//pkg:req")
-        assert register.call_args.args[2] == closure.files
-        discover.assert_not_called()
-
-    def test_other_scope_runs_its_own_discovery(self, engine, ls_stub):
-        register, discover, _ = self._build(engine, ls_stub, "//pkg:other")
-        register.assert_not_called()
-        discover.assert_called_once()

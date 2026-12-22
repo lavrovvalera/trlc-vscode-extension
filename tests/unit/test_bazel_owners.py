@@ -19,7 +19,7 @@
 # *******************************************************************************
 """Unit tests for owner qualification and selection in :mod:`server.bazel_owners`."""
 
-# pylint: disable=missing-function-docstring
+# pylint: disable=missing-class-docstring,missing-function-docstring
 
 import pytest
 
@@ -82,7 +82,10 @@ class TestQualifyOwners:
             SOURCE,
         )
         assert calls == ["//pkg:req"]
-        assert [o.target.label for o in owners] == ["//pkg:req", "//pkg:a_test"]
+        assert [o.target.label for o in owners] == [
+            "//pkg:req",
+            "//pkg:a_test",
+        ]
         assert owners[1].closure is None
         assert owners[1].exclusion.startswith("Not resolved")
 

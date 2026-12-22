@@ -314,7 +314,9 @@ class BazelClient:
         directory = self.package_directory(path)
         if directory is None:
             return None
-        package = os.path.relpath(directory, os.path.abspath(self.workspace_root))
+        package = os.path.relpath(
+            directory, os.path.abspath(self.workspace_root)
+        )
         package = "" if package == "." else package.replace(os.sep, "/")
         name = os.path.relpath(os.path.abspath(path), directory)
         return f"//{package}:{name.replace(os.sep, '/')}"
