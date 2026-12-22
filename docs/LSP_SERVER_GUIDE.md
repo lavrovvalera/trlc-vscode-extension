@@ -94,6 +94,7 @@ canonical source for all of these:
 | `bazel.useSharedServer` | `boolean` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `bazel.queryTimeoutSeconds` | `number` | `180` | Timeout (seconds) for a single `bazel query` call. The first query against a fresh/cold Bazel server can take much longer than a warm-server query. |
 | `hover.descriptionComponent` | `string` | `"description"` | String field to use as the description in record hover previews. Empty string disables record previews. |
+| `hover.summaryComponent` | `string` | `"summary"` | String field shown as a short summary below the record ID in record hover previews. Empty string hides the summary. |
 | `logLevel` | `string` | `"warning"` | Verbosity of TRLC's diagnostic logging (`debug`/`info`/`warning`/`error`). |
 
 The legacy key `parsing` (`"partial"`/`"full"`) is still accepted for

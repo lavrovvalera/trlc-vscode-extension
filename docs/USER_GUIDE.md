@@ -24,12 +24,11 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   to see its declared type, whether it is optional, and any documentation
   from the schema. This also works for inherited fields. If the server
   cannot resolve the field from the current parse, it does not guess.
-  Hover over a record name or a reference to see the target's qualified name,
-  declared type, configured description (if present), and populated fields,
-  including inherited fields. References in the preview are shown by name
-  rather than expanded. The preview shows up to 12 fields and 5 entries per
-  array, with up to 2,000 characters for the description and 200 per field
-  value. Other symbols can show their user-written description.
+  Hover over a record name or a reference to see the target's ID (qualified
+  name), summary, declared type, and description. The summary and description
+  come from the configured string fields and are omitted when missing; other
+  fields are not shown. The summary is limited to 200 characters and the
+  description to 2,000. Other symbols can show their user-written description.
 - **Go to Type Definition** — jump from a usage to where a type is
   declared.
 - **Find All References** — list every place a symbol is used (requires
@@ -230,6 +229,7 @@ wording).
 | `Trlc Server > Bazel: Use Shared Server` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `Trlc Server > Bazel: Query Timeout Seconds` | `180` | Timeout (seconds) for a single 'bazel query' call. The first query against a fresh/cold Bazel server (the default unless useSharedServer is true) can take much longer than a warm-server query, especially on large repos or slow filesystems. |
 | `Trlc Server > Hover: Description Component` | `description` | String field to use as the description in record hover previews. Set to an empty string to disable record previews. Schema hovers are unaffected. |
+| `Trlc Server > Hover: Summary Component` | `summary` | String field shown as a short summary below the record ID in record hover previews. Set to an empty string to hide the summary. |
 | `Trlc Server > Trace: Server` | `off` | Traces communication between VS Code and the TRLC language server. Set to 'verbose' and check the '[pygls] TrlcLanguageServer' Output channel to diagnose why a file isn't parsing as expected. |
 | `Trlc Server: Log Level` | `warning` | Sets the verbosity of TRLC's diagnostic logging (client and server), shown in the '[pygls] TrlcLanguageServer' output channel and written to a rotating log file. This is separate from Trlc Server > Trace: Server, which only traces the LSP wire protocol. |
 

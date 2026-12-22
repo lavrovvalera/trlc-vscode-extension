@@ -199,6 +199,12 @@
                     "type": "string",
                     "default": "description",
                     "description": "String field to use as the description in record hover previews. Set to an empty string to disable record previews. Schema hovers are unaffected."
+                },
+                "trlcServer.hover.summaryComponent": {
+                    "scope": "resource",
+                    "type": "string",
+                    "default": "summary",
+                    "description": "String field shown as a short summary below the record ID in record hover previews. Set to an empty string to hide the summary."
                 }
             }
         },
