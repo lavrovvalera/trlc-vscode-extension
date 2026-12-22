@@ -168,4 +168,37 @@ suite("TRLC extension e2e smoke", () => {
             )}`
         );
     });
+
+    test("hovering a reference returns the target's Markdown card", async () => {
+        const scenario = scenarios.completionDotTrigger;
+        const typesUri = vscode.Uri.joinPath(workspaceFolder.uri, scenario.typesFile);
+        const sampleUri = vscode.Uri.joinPath(workspaceFolder.uri, "record_hover.trlc");
+        await vscode.workspace.openTextDocument(typesUri);
+        const sample = await vscode.workspace.openTextDocument(sampleUri);
+
+        const assignment = "target = hoverExample";
+        const offset = sample.getText().indexOf(assignment);
+        assert.ok(offset >= 0, "Expected the fixture to reference example");
+        const position = sample.positionAt(offset + "target = ".length);
+        const deadline = Date.now() + 20000;
+        let hovers: vscode.Hover[] | undefined;
+        // A successful parse has no diagnostics; wait for the provider to be ready.
+        do {
+            hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+                "vscode.executeHoverProvider", sampleUri, position
+            );
+            if (hovers?.length) {
+                break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        } while (Date.now() < deadline);
+        const card = hovers?.flatMap(hover => hover.contents).find(
+            (content): content is vscode.MarkdownString =>
+                content instanceof vscode.MarkdownString &&
+                content.value.includes("**Types.hoverExample**")
+        );
+        assert.ok(card, "Expected a Markdown card for Types.hoverExample");
+        assert.match(card.value, /Type: `Types\.MyRecord`/);
+        assert.ok(card.value.includes("| `c` | `Color.Red` |"));
+    });
 });
