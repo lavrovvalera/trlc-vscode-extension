@@ -140,7 +140,8 @@ consent to start Bazel; a dedicated output base starts another Bazel server
 and can use several GB of memory. **Use folder files** selects `repo`.
 **Later** keeps the current open-files behavior and asks again in the next
 VS Code session. An explicitly configured `Trlc Server: Parse Mode` suppresses
-the prompt.
+the prompt, and a setting configured later takes precedence over an earlier
+**Use Bazel** answer.
 
 ## Configuring Parse Mode
 
@@ -155,10 +156,11 @@ choice. Changes rebind already-open files; they do not require reopening.
 Choices are stored locally in VS Code `workspaceState`, separately for each
 workspace folder; Bazel target choices are stored per file. They are never
 written to `settings.json` or `.vscode/`. The effective precedence is: local
-picker choice, explicitly set `trlcServer.parseMode`, then automatic
-detection (a default value from the extension manifest is not an explicit
-setting). Settings remain available for users who prefer to configure a
-source there. See [All Settings](#all-settings) for the setting descriptions.
+picker choice of a specific source, explicitly set `trlcServer.parseMode`, then
+automatic detection, including a **Use Bazel** answer (a default value from the
+extension manifest is not an explicit setting). Settings remain available for
+users who prefer to configure a source there. See [All Settings](#all-settings)
+for the setting descriptions.
 
 ### Bazel discovery
 

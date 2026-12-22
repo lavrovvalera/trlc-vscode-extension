@@ -67,6 +67,19 @@ describe("scope source configuration", () => {
         assert.strictEqual(defaults.parseMode, "auto");
     });
 
+    it("lets a later explicit setting win over earlier Bazel consent", () => {
+        const consent = { mode: "bazel", origin: "auto" } as const;
+        assert.deepStrictEqual(scopeConfiguration({}, consent, undefined), {
+            parseMode: "bazel", scopeSourceOrigin: "auto",
+        });
+        assert.deepStrictEqual(scopeConfiguration({}, consent, { globalValue: "auto" }), {
+            parseMode: "bazel", scopeSourceOrigin: "auto",
+        });
+        assert.deepStrictEqual(scopeConfiguration({}, consent, { workspaceValue: "repo" }), {
+            parseMode: "repo", scopeSourceOrigin: "setting",
+        });
+    });
+
     it("detects markers without invoking Bazel or changing any settings", async () => {
         const root = mkdtempSync(join(tmpdir(), "trlc-source-"));
         try {

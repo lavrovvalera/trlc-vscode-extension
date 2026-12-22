@@ -52,10 +52,18 @@ export function explicitScopeMode(setting: ModeInspection | undefined): ScopeMod
     return setting?.workspaceFolderValue ?? setting?.workspaceValue ?? setting?.globalValue;
 }
 
+/** Resolves the effective source: a picker choice, then an explicit setting, then detection (including Bazel consent). */
 export function scopeConfiguration(config: unknown, choice: LocalChoice | undefined, setting: ModeInspection | undefined) {
     const explicit = explicitScopeMode(setting);
-    const mode = choice?.mode ?? explicit ?? "auto";
-    const origin: ScopeSourceOrigin = choice?.origin ?? (mode === "auto" ? "auto" : "setting");
+    let mode: ScopeMode | "auto";
+    let origin: ScopeSourceOrigin;
+    if (choice?.origin === "chosen") {
+        [mode, origin] = [choice.mode, "chosen"];
+    } else if (explicit !== undefined && explicit !== "auto") {
+        [mode, origin] = [explicit, "setting"];
+    } else {
+        [mode, origin] = [choice?.mode ?? "auto", "auto"];
+    }
     return {
         ...(config && typeof config === "object" ? config : {}),
         parseMode: mode,
