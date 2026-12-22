@@ -47,6 +47,7 @@ from lsprotocol.types import (
 )
 
 from server.handlers import hover as hover_mod
+from server.parse_guard import normalize_fs_path
 from server.server_config import ServerConfig
 from server.token_utils import uri_from_file
 from tests.unit.handlers.conftest import (
@@ -217,7 +218,7 @@ def _parsed_object(ls, uri, trlc_file, name):
     parsed = (
         ls.get_context_for_uri(uri)
         .snapshot()
-        .vsm.all_files[os.path.normcase(trlc_file)]
+        .vsm.all_files[normalize_fs_path(trlc_file)]
     )
     return next(item for item in parsed.cu.items if item.name == name)
 
