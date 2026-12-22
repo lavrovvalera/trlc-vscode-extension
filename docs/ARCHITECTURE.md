@@ -286,6 +286,12 @@ one extra long-lived thread (the parse worker) plus pygls's transient
 handler-pool threads; the only other process is a short-lived `bazel query`,
 read synchronously by its caller and never tracked as separate state.
 
+Because owner and closure queries run on the parse worker, an uncached query
+delays the next parse cycle for every open scope, not only the scope being
+resolved. A warm per-file query is about a second; a cold dedicated Bazel
+server can take up to `bazel.queryTimeoutSeconds`. LSP request handlers never
+wait on Bazel: they read the last published discovery and parse results.
+
 ```mermaid
 sequenceDiagram
     participant User
