@@ -429,9 +429,29 @@ class TestDidOpen:
         server.workspace = _make_workspace({uri: ""})
         _run(handlers["did_open"](server, _open_params(uri)))
         warnings = [
-            m for m in server._msgs if "every Bazel owner" in m.message
+            m.message for m in server._msgs if "ruleClasses" in m.message
         ]
         assert len(warnings) == 1
+        assert "every Bazel owner" in warnings[0]
+        assert all(entry in warnings[0] for entry in rule_classes)
+
+    def test_config_refresh_shows_each_warning_once(self, server, handlers):
+        """One refresh applies the global and every folder configuration,
+        which usually inherit the same user settings."""
+        uri = f"{FOLDER_URI}/a.rsl"
+        server.workspace = _make_workspace({uri: ""})
+        server._configuration_response = [
+            {"excludePatterns": ["[bad"]},
+            {"excludePatterns": ["[bad"]},
+        ]
+        _run(
+            handlers["config_change"](
+                server, DidChangeConfigurationParams(settings=None)
+            )
+        )
+        assert [m.message for m in server._msgs if "[bad" in m.message] == [
+            "TRLC: Ignoring invalid excludePatterns pattern: [bad"
+        ]
 
 
 # pylint: disable-next=too-few-public-methods  # minimal data-holder stand-in; __init__ + window_log_message is the only interface needed
