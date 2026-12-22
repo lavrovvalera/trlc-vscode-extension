@@ -30,3 +30,7 @@ type MyRecord {
     y Integer
     c Color
 }
+
+type RecordLink {
+    target MyRecord
+}

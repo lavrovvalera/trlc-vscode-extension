@@ -93,7 +93,8 @@ canonical source for all of these:
 | `bazel.ruleClasses` | `string[]` | `["_trlc_specification", "_trlc_requirement", "_trlc_rst", "_score_requirements_rule", "feature_requirements", "component_requirements", "assumed_system_requirements", "fmea"]` | Bazel rule class names (internal/private rule names from `trlc.bzl`) to include in `parseMode: bazel` discovery. Customize for third-party TRLC macros. |
 | `bazel.useSharedServer` | `boolean` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `bazel.queryTimeoutSeconds` | `number` | `180` | Timeout (seconds) for a single `bazel query` call. The first query against a fresh/cold Bazel server can take much longer than a warm-server query. |
-| `hover.descriptionComponent` | `string` | `"description"` | Component name whose string value is shown on hover when hovering a reference to a record object. Empty string disables the feature. |
+| `hover.descriptionComponent` | `string` | `"description"` | String field to use as the description in record hover previews. Empty string disables record previews. |
+| `hover.summaryComponent` | `string` | `"summary"` | String field shown as a short summary below the record ID in record hover previews. Empty string hides the summary. |
 | `logLevel` | `string` | `"warning"` | Verbosity of TRLC's diagnostic logging (`debug`/`info`/`warning`/`error`). |
 
 The legacy key `parsing` (`"partial"`/`"full"`) is still accepted for

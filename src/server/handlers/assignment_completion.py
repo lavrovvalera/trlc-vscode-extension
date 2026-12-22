@@ -40,8 +40,8 @@ from trlc.parser import Parser
 from ..server_protocol import TextDocumentProtocol, WorkspaceProtocol
 from ..token_utils import (
     lookup_by_name,
-    open_source_has_changed,
     position_mapper,
+    record_schema_has_changed,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -276,16 +276,6 @@ def _record_assignments(tokens: list[Token], brace: int) -> set[str]:
     return assigned
 
 
-def _schema_has_changed(
-    workspace: WorkspaceProtocol, record_type: ast.Record_Type | None
-) -> bool:
-    while record_type is not None:
-        if open_source_has_changed(workspace, record_type.location):
-            return True
-        record_type = record_type.parent
-    return False
-
-
 def _item(
     component: ast.Composite_Component, edit_range: Range
 ) -> CompletionItem:
@@ -334,7 +324,7 @@ def field_assignment_items(
     record_type = _record_type_at_slot(code, symbols, brace, start)
     if record_type is None:
         return []
-    if _schema_has_changed(workspace, record_type):
+    if record_schema_has_changed(workspace, record_type):
         LOGGER.debug(
             "Skipping assignment completion: waiting for schema reparse"
         )

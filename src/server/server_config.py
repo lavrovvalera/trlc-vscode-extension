@@ -64,6 +64,11 @@ _VALID_RULE_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ScopeSourceOrigin = Literal["auto", "chosen", "setting"]
 
 
+def _string_setting(settings: dict, key: str, default: str) -> str:
+    value = settings.get(key)
+    return default if value is None else str(value)
+
+
 @dataclass(frozen=True)
 class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field per setting
     """Immutable snapshot of the LSP server configuration.
@@ -101,12 +106,15 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
     #: server start + workspace analysis, which can legitimately take
     #: minutes on a large repo or a slow filesystem (e.g. WSL).
     bazel_query_timeout_seconds: int = 180
-    #: Component name whose string value hover shows for a reference to a
-    #: record object (see server.handlers.hover). Not a TRLC language
+    #: Component name whose string value record hovers show as the
+    #: description (see server.handlers.hover). Not a TRLC language
     #: concept — just a configurable convention hook, since which field (if
-    #: any) holds a human-readable summary is entirely schema-specific.
-    #: Empty string disables the feature.
+    #: any) holds the description is entirely schema-specific.
+    #: Empty string disables record hover previews.
     hover_description_component: str = "description"
+    #: String component shown as a short summary below the record ID in
+    #: record hover previews. Empty string hides the summary.
+    hover_summary_component: str = "summary"
     log_level: str = "warning"
 
     @classmethod
@@ -118,7 +126,7 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         Keys: parseMode (auto/directory/workspace/repo/bazel), verify,
         excludePatterns, bazel.executable, bazel.ruleClasses,
         bazel.useSharedServer, bazel.queryTimeoutSeconds,
-        hover.descriptionComponent, logLevel.
+        hover.descriptionComponent, hover.summaryComponent, logLevel.
 
         Legacy key ``parsing`` (partial/full) is still recognized for
         backwards compatibility but maps to parseMode values.
@@ -160,11 +168,11 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         except (TypeError, ValueError):
             bazel_query_timeout = cls.bazel_query_timeout_seconds
         hover = d.get("hover", {}) or {}
-        raw_hover_component = hover.get("descriptionComponent")
-        hover_description_component = (
-            str(raw_hover_component)
-            if raw_hover_component is not None
-            else cls.hover_description_component
+        hover_description_component = _string_setting(
+            hover, "descriptionComponent", cls.hover_description_component
+        )
+        hover_summary_component = _string_setting(
+            hover, "summaryComponent", cls.hover_summary_component
         )
         log_level = str(d.get("logLevel", "warning")).lower()
         if log_level not in ("debug", "info", "warning", "error"):
@@ -212,5 +220,6 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
             bazel_use_shared_server=bool(bazel_use_shared),
             bazel_query_timeout_seconds=bazel_query_timeout,
             hover_description_component=hover_description_component,
+            hover_summary_component=hover_summary_component,
             log_level=log_level,
         )

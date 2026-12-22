@@ -300,19 +300,7 @@ class TestFindReferences:
 
 
 class TestHoverOnInstance:
-    """textDocument/hover on Record_Object (instance) tokens.
-
-    Hover shows the value of the ``description`` field (the server's
-    configured ``trlcServer.hover.descriptionComponent``, default
-    ``"description"``) when the instance has it filled in, and returns
-    ``None`` when the type's schema has no such field.
-
-    DESCRIBED_TRLC_TEXT token positions (0-based, no header):
-      line=2  col=5  → 'doc_item'  (Record_Object with description filled in)
-
-    TRLC_TEXT token positions (0-based, no header):
-      line=2  col=9  → 'example'   (Record_Object whose type has no description field)
-    """
+    """Record previews over the real LSP transport."""
 
     async def test_hover_on_record_object_with_description_returns_result(
         self, client, types_uri, sample_uri
@@ -325,10 +313,13 @@ class TestHoverOnInstance:
 
         # When: hover is requested on the instance name
         result = await hover(client, sample_uri, line=2, col=5)
-        # Then: a hover result is returned (the description field value)
-        assert result is not None
+        assert result.contents == types.MarkupContent(
+            kind=types.MarkupKind.Markdown,
+            value="**Types.doc\\_item**\n\nType: `Types.Item`\n\n"
+            "### Description\n\nExplains what this item does",
+        )
 
-    async def test_hover_on_record_object_without_description_returns_null(
+    async def test_hover_on_record_object_without_description_omits_fields(
         self, client, types_uri, sample_uri
     ):
         # Given: a schema whose type has no 'description' field (MyRecord),
@@ -339,5 +330,7 @@ class TestHoverOnInstance:
 
         # When: hover is requested on the instance name 'example' (line=2 col=9)
         result = await hover(client, sample_uri, line=2, col=9)
-        # Then: no hover result is returned — type has no description field
-        assert result is None
+        assert result.contents == types.MarkupContent(
+            kind=types.MarkupKind.Markdown,
+            value="**Types.example**\n\nType: `Types.MyRecord`",
+        )

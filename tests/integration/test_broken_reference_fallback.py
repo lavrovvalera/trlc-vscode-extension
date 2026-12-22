@@ -94,9 +94,10 @@ class TestBrokenReferenceFallback:
         result = await hover(client, broken_ref_trlc_uri, line=3, col=34)
 
         # Then: a hover result is returned (fallback resolved FeatA by name)
-        assert result is not None, (
-            "Expected hover to return FeatA's description via by-name fallback, "
-            "got None — the broken-entry-earlier-in-list regression may have returned."
+        assert result.contents == types.MarkupContent(
+            kind=types.MarkupKind.Markdown,
+            value="**BrokenRef.FeatA**\n\nType: `BrokenRef.Req`\n\n"
+            "### Description\n\nA real feature",
         )
 
     async def test_goto_definition_resolves_to_instance(

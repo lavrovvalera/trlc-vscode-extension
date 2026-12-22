@@ -47,6 +47,7 @@ from lsprotocol.types import (
 )
 
 from server.handlers import hover as hover_mod
+from server.parse_guard import normalize_fs_path
 from server.server_config import ServerConfig
 from server.token_utils import uri_from_file
 from tests.unit.handlers.conftest import (
@@ -139,14 +140,25 @@ package ReqPkg
 type Req {
     description "Long explanation." String
     summary "Short label." optional String
+    tags optional String [0 .. *]
 }
 
-type Alternative { value Integer }
+type Alternative {
+    value Integer
+    tags optional String [0 .. *]
+}
+
+tuple VersionedRef {
+    item Req
+    separator @
+    version Integer
+}
 
 type CompReq extends Req {
     derived_from "Feature behind this record." Req
     labels optional String [0 .. *]
     related [Req, Alternative] [1 .. 3]
+    versioned optional VersionedRef
 }
 """
 
@@ -164,6 +176,12 @@ CompReq CompB {
     summary = "Local summary."
     labels = ["one"]
     related = [FeatA]
+    versioned = FeatA@2
+}
+
+Alternative Alt {
+    value = 42
+    tags = ["one", "two", "three", "four", "five", "six"]
 }
 """
 
@@ -185,8 +203,24 @@ def req_ls(req_parsed):
     stab, all_files, trlc_file = req_parsed
     vsm = FakeVSM(stab=stab, all_files=all_files)
     ls = FakeLanguageServer()
+    ls.client_capabilities = SimpleNamespace(
+        text_document=SimpleNamespace(
+            hover=SimpleNamespace(
+                content_format=[MarkupKind.Markdown, MarkupKind.PlainText]
+            )
+        )
+    )
     ls.open_scope("req-scope", uri_from_file(trlc_file), REQ_TRLC, vsm)
     return ls, trlc_file
+
+
+def _parsed_object(ls, uri, trlc_file, name):
+    parsed = (
+        ls.get_context_for_uri(uri)
+        .snapshot()
+        .vsm.all_files[normalize_fs_path(trlc_file)]
+    )
+    return next(item for item in parsed.cu.items if item.name == name)
 
 
 @pytest.mark.parametrize(
@@ -245,80 +279,207 @@ def test_field_hover_does_not_show_stale_declaring_schema(req_ls):
     assert request(ls, params) is None
 
 
+FEAT_A_CARD = (
+    "**ReqPkg.FeatA**\n\n"
+    "Short version.\n\n"
+    "Type: `ReqPkg.Req`\n\n"
+    "### Description\n\n"
+    "Feature A shall work."
+)
+
+
+def _record_hover(ls, trlc_file, line, name, start=0):
+    hover_mod.register(ls)
+    hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
+    col = REQ_TRLC.splitlines()[line].index(name, start)
+    return hover_fn(ls, _hover_params(uri_from_file(trlc_file), line, col))
+
+
 class TestHoverOnRecordObject:
-    def test_hover_on_reference_shows_target_objects_description(self, req_ls):
-        """Hovering the name used in a cross-reference (e.g. derived_from
-        = FeatA) must show FeatA's own description field — not nothing,
-        which is what Record_Object.description (a nonexistent Python
-        attribute) used to silently produce."""
-        # Given: a real parse, cursor on "FeatA" inside CompB's derived_from
+    def test_hover_on_reference_shows_id_summary_type_and_description(
+        self, req_ls
+    ):
         ls, trlc_file = req_ls
-        hover_mod.register(ls)
-        hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
-        uri = uri_from_file(trlc_file)
-        line = REQ_TRLC.splitlines()[9]  # '    derived_from = FeatA'
-        col = line.index("FeatA")
 
-        # When: hover is requested
-        result = hover_fn(ls, _hover_params(uri, line=9, col=col))
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
 
-        # Then: FeatA's own description is shown
         assert result is not None
-        assert result.contents == "Feature A shall work."
+        assert result.contents == MarkupContent(
+            MarkupKind.Markdown, FEAT_A_CARD
+        )
 
-    def test_hover_on_declaration_shows_its_own_description(self, req_ls):
-        # Given: a real parse, cursor on "FeatA" at its own declaration
+    def test_hover_uses_plain_text_for_clients_without_markdown(self, req_ls):
         ls, trlc_file = req_ls
-        hover_mod.register(ls)
-        hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
-        uri = uri_from_file(trlc_file)
-        line = REQ_TRLC.splitlines()[2]  # 'Req FeatA {'
-        col = line.index("FeatA")
+        ls.client_capabilities.text_document.hover.content_format = [
+            MarkupKind.PlainText
+        ]
 
-        # When: hover is requested
-        result = hover_fn(ls, _hover_params(uri, line=2, col=col))
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
 
-        # Then: its own description is shown
         assert result is not None
-        assert result.contents == "Feature A shall work."
+        assert result.contents == MarkupContent(
+            MarkupKind.PlainText,
+            "ReqPkg.FeatA\n\n"
+            "Short version.\n\n"
+            "Type: ReqPkg.Req\n\n"
+            "Description:\n\n"
+            "Feature A shall work.",
+        )
 
-    def test_custom_description_component_name(self, req_ls):
-        """trlcServer.hover.descriptionComponent lets a schema that doesn't
-        use "description" as its summary field name still get hover
-        previews — genericizes what would otherwise be a hardcoded
-        assumption about one project's naming convention."""
-        # Given: a config naming "summary" instead of the default "description"
+    def test_hover_on_declaration_shows_the_same_card(self, req_ls):
+        ls, trlc_file = req_ls
+
+        result = _record_hover(ls, trlc_file, 2, "FeatA")
+
+        assert result is not None
+        assert result.contents.value == FEAT_A_CARD
+
+    def test_hover_omits_other_fields(self, req_ls):
+        ls, trlc_file = req_ls
+
+        result = _record_hover(ls, trlc_file, 7, "CompB")
+
+        assert result is not None
+        assert result.contents.value == (
+            "**ReqPkg.CompB**\n\n"
+            "Local summary.\n\n"
+            "Type: `ReqPkg.CompReq`\n\n"
+            "### Description\n\n"
+            "Comp B shall do Y."
+        )
+
+    def test_custom_description_component_is_not_repeated_as_summary(
+        self, req_ls
+    ):
         ls, trlc_file = req_ls
         ls.config = ServerConfig(hover_description_component="summary")
-        hover_mod.register(ls)
-        hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
-        uri = uri_from_file(trlc_file)
-        line = REQ_TRLC.splitlines()[9]  # '    derived_from = FeatA'
-        col = line.index("FeatA")
 
-        # When: hover is requested
-        result = hover_fn(ls, _hover_params(uri, line=9, col=col))
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
 
-        # Then: the configured component's value is shown, not "description"'s
         assert result is not None
-        assert result.contents == "Short version."
+        assert result.contents.value == (
+            "**ReqPkg.FeatA**\n\n"
+            "Type: `ReqPkg.Req`\n\n"
+            "### Description\n\n"
+            "Short version."
+        )
+
+    def test_custom_summary_component(self, req_ls):
+        ls, trlc_file = req_ls
+        ls.config = ServerConfig(
+            hover_description_component="summary",
+            hover_summary_component="description",
+        )
+
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
+
+        assert result is not None
+        assert result.contents.value.startswith(
+            "**ReqPkg.FeatA**\n\nFeature A shall work.\n\nType:"
+        )
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            ServerConfig(),
+            ServerConfig(hover_summary_component=""),
+            ServerConfig(hover_summary_component="value"),
+            ServerConfig(hover_description_component="value"),
+        ],
+        ids=[
+            "missing",
+            "summary-disabled",
+            "non-string-summary",
+            "non-string-description",
+        ],
+    )
+    def test_missing_or_non_string_text_is_omitted(self, req_ls, config):
+        ls, trlc_file = req_ls
+        ls.config = config
+
+        result = _record_hover(ls, trlc_file, 16, "Alt", len("Alternative "))
+
+        assert result is not None
+        assert result.contents.value == (
+            "**ReqPkg.Alt**\n\nType: `ReqPkg.Alternative`"
+        )
 
     def test_empty_description_component_disables_the_feature(self, req_ls):
-        """An empty trlcServer.hover.descriptionComponent falls all the way
-        through to the pre-existing AttributeError-caught path — same
-        "nothing to show" result as before this feature existed, not an
-        error."""
-        # Given: the feature explicitly disabled
         ls, trlc_file = req_ls
         ls.config = ServerConfig(hover_description_component="")
-        hover_mod.register(ls)
-        hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
+
+        assert _record_hover(ls, trlc_file, 9, "FeatA") is None
+
+    def test_hover_does_not_show_stale_target_values(self, req_ls):
+        ls, trlc_file = req_ls
         uri = uri_from_file(trlc_file)
-        line = REQ_TRLC.splitlines()[9]  # '    derived_from = FeatA'
-        col = line.index("FeatA")
+        ls.workspace.text_documents[unquote(uri)].source = REQ_TRLC.replace(
+            '"Feature A shall work."', '"Changed before reparsing."'
+        )
 
-        # When: hover is requested
-        result = hover_fn(ls, _hover_params(uri, line=9, col=col))
+        assert _record_hover(ls, trlc_file, 9, "FeatA") is None
 
-        # Then: no hover is shown
-        assert result is None
+    def test_hover_waits_for_changed_record_schema(self, req_ls):
+        ls, trlc_file = req_ls
+        schema_uri = unquote(
+            uri_from_file(
+                os.path.join(os.path.dirname(trlc_file), "req schema.rsl")
+            )
+        )
+        assert _record_hover(ls, trlc_file, 9, "FeatA") is not None
+        ls.workspace.text_documents[schema_uri] = SimpleNamespace(
+            source=REQ_RSL.replace("summary ", "title ")
+        )
+
+        assert _record_hover(ls, trlc_file, 9, "FeatA") is None
+
+    def test_record_markdown_is_escaped(self, req_ls, monkeypatch):
+        ls, trlc_file = req_ls
+        uri = uri_from_file(trlc_file)
+        feat_a = _parsed_object(ls, uri, trlc_file, "FeatA")
+        monkeypatch.setattr(
+            feat_a.field["description"],
+            "value",
+            "Use **bold** <tag> & text.\n\n1. [label](command:example)",
+        )
+        monkeypatch.setattr(
+            feat_a.field["summary"], "value", "# left\n  `right`"
+        )
+
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
+
+        assert result is not None
+        assert (
+            r"Use \*\*bold\*\* &lt;tag&gt; &amp; text."
+            in result.contents.value
+        )
+        assert r"1\. \[label\](command:example)" in result.contents.value
+        assert "\n\n" + r"\# left \`right\`" + "\n\n" in result.contents.value
+
+    def test_long_summary_is_truncated(self, req_ls, monkeypatch):
+        ls, trlc_file = req_ls
+        uri = uri_from_file(trlc_file)
+        feat_a = _parsed_object(ls, uri, trlc_file, "FeatA")
+        monkeypatch.setattr(feat_a.field["summary"], "value", "x" * 300)
+
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
+
+        assert result is not None
+        summary = result.contents.value.split("\n\n")[1]
+        assert len(summary) == 200
+        assert summary.endswith("more characters)")
+
+    def test_long_description_is_truncated(self, req_ls, monkeypatch):
+        ls, trlc_file = req_ls
+        uri = uri_from_file(trlc_file)
+        feat_a = _parsed_object(ls, uri, trlc_file, "FeatA")
+        monkeypatch.setattr(feat_a.field["description"], "value", "x" * 2100)
+
+        result = _record_hover(ls, trlc_file, 9, "FeatA")
+
+        assert result is not None
+        assert "… (124 more characters)" in result.contents.value
+        description = result.contents.value.split(
+            "### Description\n\n", maxsplit=1
+        )[1]
+        assert len(description) == 2000
