@@ -244,11 +244,8 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             elif action in ("reparse", "parse_all"):
                 if refresh != "parse_all":
                     refresh = action
-            elif action == "bazel_build":
-                self._ls.bazel_cache.invalidate_build(path_from_uri(uri))
-                refresh = refresh or action
-            elif action == "bazel_source":
-                if self._ls.bazel_cache.invalidate_source(path_from_uri(uri)):
+            elif action in ("bazel_build", "bazel_source"):
+                if self._invalidate_bazel(action, path_from_uri(uri)):
                     refresh = refresh or action
             elif action == "bazel_owner":
                 if content is None:
@@ -264,6 +261,14 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 self._unbound_bazel_uris.discard(uri)
                 self._ls.bazel_discovery.pop(uri, None)
         return opened, refresh, removed
+
+    def _invalidate_bazel(self, action: str, path: str) -> bool:
+        """Invalidate cached Bazel discovery for a changed BUILD or source
+        file; return whether open files need rebinding."""
+        if action == "bazel_build":
+            self._ls.bazel_cache.invalidate_build(path)
+            return True
+        return self._ls.bazel_cache.invalidate_source(path)
 
     def _remove_open_file(self, uri: str, removed: set[str]) -> None:
         store = self._ls.store
