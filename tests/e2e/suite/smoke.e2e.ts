@@ -198,7 +198,9 @@ suite("TRLC extension e2e smoke", () => {
                 content.value.includes("**Types.hoverExample**")
         );
         assert.ok(card, "Expected a Markdown card for Types.hoverExample");
-        assert.match(card.value, /Type: `Types\.MyRecord`/);
-        assert.ok(card.value.includes("| `c` | `Color.Red` |"));
+        assert.strictEqual(
+            card.value,
+            "**Types.hoverExample**\n\nType: `Types.MyRecord`"
+        );
     });
 });

@@ -42,9 +42,7 @@ from ..token_utils import (
 )
 
 _MAX_DESCRIPTION_LENGTH = 2000
-_MAX_FIELD_COUNT = 12
-_MAX_ARRAY_ITEMS = 5
-_MAX_FIELD_VALUE_LENGTH = 200
+_MAX_SUMMARY_LENGTH = 200
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_!\[\]~])")
 _MARKDOWN_BLOCK_START = re.compile(r"^(\d*)([#\-+=.)])")
 
@@ -108,65 +106,42 @@ def _hover_markup_kind(ls: ServerProtocol) -> MarkupKind:
     return MarkupKind.PlainText
 
 
-def _field_value_text(value: trlc.ast.Expression) -> str:
-    if isinstance(value, trlc.ast.Array_Aggregate):
-        items = [
-            _field_value_text(item) for item in value.value[:_MAX_ARRAY_ITEMS]
-        ]
-        omitted = len(value.value) - _MAX_ARRAY_ITEMS
-        if omitted > 0:
-            suffix = f", … (+{omitted} more)]"
-            prefix_limit = _MAX_FIELD_VALUE_LENGTH - len(suffix) - 1
-            text = "[" + _truncate(", ".join(items), prefix_limit) + suffix
-            return text
-        text = "[" + ", ".join(items) + "]"
-    elif isinstance(value, trlc.ast.Tuple_Aggregate):
-        parts = []
-        separator = ""
-        for item in value.typ.iter_sequence():
-            if isinstance(item, trlc.ast.Separator):
-                separator = f" {item.to_string()} "
-                continue
-            field = value.value[item.name]
-            if isinstance(field, trlc.ast.Implicit_Null):
-                break
-            parts.append(separator + _field_value_text(field))
-            separator = ", "
-        text = "".join(parts)
-        if not value.typ.has_separators():
-            text = f"({text})"
-    elif isinstance(value, trlc.ast.Record_Reference):
-        text = f"{value.package.name}.{value.name}"
-    else:
-        text = value.to_string()
-    return _truncate(text, _MAX_FIELD_VALUE_LENGTH)
-
-
 def _record_object_contents(
     ast_obj: trlc.ast.Record_Object,
-    component_name: str,
+    description_component: str,
+    summary_component: str,
     markup_kind: MarkupKind,
 ) -> Optional[MarkupContent]:
-    if not component_name:
+    if not description_component:
         return None
 
     markdown = markup_kind == MarkupKind.Markdown
-    description = _record_object_description(ast_obj, component_name)
-    if description is not None:
-        description = _truncate(description, _MAX_DESCRIPTION_LENGTH)
-
     object_name = ast_obj.fully_qualified_name()
+    type_name = ast_obj.n_typ.fully_qualified_name()
     lines = [
-        f"**{_escape_markdown(object_name)}**" if markdown else object_name,
-        "",
-        "Type: "
-        + (
-            _inline_code(ast_obj.n_typ.fully_qualified_name())
-            if markdown
-            else ast_obj.n_typ.fully_qualified_name()
-        ),
+        f"**{_escape_markdown(object_name)}**" if markdown else object_name
     ]
-    if description:
+
+    summary = (
+        _record_object_description(ast_obj, summary_component)
+        if summary_component and summary_component != description_component
+        else None
+    )
+    summary = " ".join((summary or "").split())
+    if summary:
+        summary = _truncate(summary, _MAX_SUMMARY_LENGTH)
+        lines.extend(["", _escape_markdown(summary) if markdown else summary])
+
+    lines.extend(
+        [
+            "",
+            "Type: " + (_inline_code(type_name) if markdown else type_name),
+        ]
+    )
+
+    description = _record_object_description(ast_obj, description_component)
+    if description and description.strip():
+        description = _truncate(description, _MAX_DESCRIPTION_LENGTH)
         lines.extend(
             [
                 "",
@@ -175,34 +150,6 @@ def _record_object_contents(
                 _escape_markdown(description) if markdown else description,
             ]
         )
-
-    fields = []
-    for component in ast_obj.n_typ.all_components():
-        value = ast_obj.field.get(component.name)
-        if value is None or isinstance(value, trlc.ast.Implicit_Null):
-            continue
-        if description is not None and component.name == component_name:
-            continue
-        fields.append((component.name, value))
-
-    if fields:
-        lines.extend(["", "### Fields" if markdown else "Fields:", ""])
-        if markdown:
-            lines.extend(["| Field | Value |", "| --- | --- |"])
-        for name, value in fields[:_MAX_FIELD_COUNT]:
-            field_value = " ".join(_field_value_text(value).split()) or '""'
-            if markdown:
-                field_value = _inline_code(field_value).replace("|", r"\|")
-                lines.append(f"| {_inline_code(name)} | {field_value} |")
-            else:
-                lines.append(f"- {name}: {field_value}")
-        if len(fields) > _MAX_FIELD_COUNT:
-            count = len(fields) - _MAX_FIELD_COUNT
-            noun = "field" if count == 1 else "fields"
-            omitted_fields = f"{count} more {noun} not shown"
-            lines.extend(
-                ["", f"*{omitted_fields}*" if markdown else omitted_fields]
-            )
 
     return MarkupContent(kind=markup_kind, value="\n".join(lines))
 
@@ -224,7 +171,7 @@ def _component_contents(
 def _record_object_description(
     ast_obj: trlc.ast.Record_Object, component_name: str
 ) -> Optional[str]:
-    """Read the schema-specific description only from a string field."""
+    """Read a schema-specific text component only from a string field."""
     value = ast_obj.field.get(component_name)
     if not isinstance(value, trlc.ast.String_Literal):
         return None
@@ -286,6 +233,7 @@ def register(server: "ServerProtocol") -> None:
             contents = _record_object_contents(
                 ast_obj,
                 config.hover_description_component,
+                config.hover_summary_component,
                 _hover_markup_kind(ls),
             )
             return (

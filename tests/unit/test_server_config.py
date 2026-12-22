@@ -335,6 +335,18 @@ class TestServerConfigFromDictHoverFields:
         # value), not silently replaced by the default
         assert cfg.hover_description_component == ""
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ({}, "summary"),
+            ({"summaryComponent": "title"}, "title"),
+            ({"summaryComponent": ""}, ""),
+        ],
+    )
+    def test_hover_summary_component(self, raw, expected):
+        cfg = ServerConfig.from_dict({"hover": raw})
+        assert cfg.hover_summary_component == expected
+
     # ------------------------------------------------------------------ #
     # logLevel key                                                         #
     # ------------------------------------------------------------------ #

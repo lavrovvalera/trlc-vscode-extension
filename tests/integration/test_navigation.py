@@ -319,7 +319,7 @@ class TestHoverOnInstance:
             "### Description\n\nExplains what this item does",
         )
 
-    async def test_hover_on_record_object_without_description_shows_fields(
+    async def test_hover_on_record_object_without_description_omits_fields(
         self, client, types_uri, sample_uri
     ):
         # Given: a schema whose type has no 'description' field (MyRecord),
@@ -330,7 +330,7 @@ class TestHoverOnInstance:
 
         # When: hover is requested on the instance name 'example' (line=2 col=9)
         result = await hover(client, sample_uri, line=2, col=9)
-        assert result.contents.kind == types.MarkupKind.Markdown
-        assert "**Types.example**" in result.contents.value
-        assert "| `c` | `Color.Red` |" in result.contents.value
-        assert "### Description" not in result.contents.value
+        assert result.contents == types.MarkupContent(
+            kind=types.MarkupKind.Markdown,
+            value="**Types.example**\n\nType: `Types.MyRecord`",
+        )
