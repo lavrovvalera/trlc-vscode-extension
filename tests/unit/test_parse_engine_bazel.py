@@ -31,7 +31,7 @@ from server.context_store import ContextStore
 from server.parse_engine import ParseEngine
 from server.scope_strategies import BazelScopeStrategy
 from server.server_config import ParseMode, ServerConfig
-from server.token_utils import encode_scope_id
+from server.token_utils import encode_scope_id, path_from_uri
 
 
 @pytest.fixture(name="ls_stub")
@@ -115,6 +115,6 @@ def test_source_change_rebinds_only_when_bazel_discovery_covers_it(
     ):
         engine._drain_and_validate()
     ls_stub.bazel_cache.invalidate_source.assert_called_once_with(
-        "/ws/pkg/new.trlc"
+        path_from_uri("file:///ws/pkg/new.trlc")
     )
     assert bind.called is covered
