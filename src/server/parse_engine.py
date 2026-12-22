@@ -44,10 +44,10 @@ from lsprotocol.types import (
 from .bazel import BazelUnavailable
 from .message_handler import Vscode_Message_Handler
 from .parse_context import ParseContext, ParseResult
-from .scope_strategies import get_scope_strategy
+from .scope_strategies import BazelScopeStrategy, get_scope_strategy
 from .server_config import ParseMode
 from .source_manager import Vscode_Source_Manager
-from .token_utils import uri_from_file
+from .token_utils import path_from_uri, uri_from_file
 
 if TYPE_CHECKING:
     from .server_protocol import ServerProtocol
@@ -214,9 +214,10 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
 
             opened, refresh, removed = self._apply_events(reversed(events))
             if refresh is not None:
-                self._ls.bazel_cache.clear(
-                    reset_scope_warnings=refresh == "parse_all"
-                )
+                if refresh in ("reparse", "parse_all"):
+                    self._ls.bazel_cache.clear(
+                        reset_scope_warnings=refresh == "parse_all"
+                    )
                 files = self._ls.fh.snapshot()
                 self._dirty_uris.update(files)
                 self._bind_open_files(files, files, removed)
@@ -243,13 +244,31 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             elif action in ("reparse", "parse_all"):
                 if refresh != "parse_all":
                     refresh = action
+            elif action in ("bazel_build", "bazel_source"):
+                if self._invalidate_bazel(action, path_from_uri(uri)):
+                    refresh = refresh or action
+            elif action == "bazel_owner":
+                if content is None:
+                    self._ls.bazel_selections.pop(uri, None)
+                else:
+                    self._ls.bazel_selections[uri] = content
+                refresh = refresh or action
             elif action == "delete":
                 self._ls.fh.delete_files(uri)
                 self._remove_open_file(uri, removed)
                 self._dirty_uris.discard(uri)
                 opened.discard(uri)
                 self._unbound_bazel_uris.discard(uri)
+                self._ls.bazel_discovery.pop(uri, None)
         return opened, refresh, removed
+
+    def _invalidate_bazel(self, action: str, path: str) -> bool:
+        """Invalidate cached Bazel discovery for a changed BUILD or source
+        file; return whether open files need rebinding."""
+        if action == "bazel_build":
+            self._ls.bazel_cache.invalidate_build(path)
+            return True
+        return self._ls.bazel_cache.invalidate_source(path)
 
     def _remove_open_file(self, uri: str, removed: set[str]) -> None:
         store = self._ls.store
@@ -277,7 +296,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 continue
             if old_scope:
                 self._remove_open_file(uri, removed)
+                removed.add(uri)
             if scope_id:
+                self._dirty_uris.add(uri)
                 ls.store.add_file(
                     scope_id,
                     uri,
@@ -353,11 +374,19 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             # A file can disappear from one target but stay in another.
             # Prefer its own open scope's diagnostics if still available.
             owner = ls.store.get_context_for_uri(uri)
-            diagnostics = owner.snapshot().diagnostics if owner else {}
+            diagnostics = owner.snapshot().diagnostics if owner else None
             ls.text_document_publish_diagnostics(
                 PublishDiagnosticsParams(
                     uri=uri,
-                    diagnostics=diagnostics.get(uri, retained.get(uri, [])),
+                    diagnostics=(
+                        diagnostics.get(uri, [])
+                        if diagnostics is not None
+                        else (
+                            []
+                            if uri in self._unbound_bazel_uris
+                            else retained.get(uri, [])
+                        )
+                    ),
                 )
             )
 
@@ -381,7 +410,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
     def _build_vsm(self, scope_id: str, sample_uri: str):
         """Create a fresh VSM for *scope_id* and run file discovery.
 
-        Returns ``(vmh, vsm, fallback_reason)`` with all inputs registered
+        Returns ``(vmh, vsm, fallback_reason, config)`` with all inputs registered
         but **not** yet parsed — the caller decides whether ``vsm.process()``
         is needed based on the input signature. ``fallback_reason`` is
         whatever :meth:`~server.scope_strategies.ScopeStrategy.discover`
@@ -397,6 +426,16 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         ls = self._ls
         vmh, vsm, config = self._create_vsm(sample_uri)
         strategy = get_scope_strategy(config.parse_mode)
+        if isinstance(strategy, BazelScopeStrategy):
+            discovery = getattr(ls, "bazel_discovery", {}).get(sample_uri)
+            if (
+                discovery
+                and discovery.selected
+                == strategy.target_label_from_scope_id(scope_id)
+                and (closure := discovery.selected_closure())
+            ):
+                strategy.register_closure(vsm, ls, closure.files)
+                return vmh, vsm, None, config
         scope_root = strategy.scope_root(scope_id, sample_uri)
         try:
             fallback_reason = strategy.discover(
@@ -404,7 +443,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             )
         except BazelUnavailable:
             return None
-        return vmh, vsm, fallback_reason
+        return vmh, vsm, fallback_reason, config
 
     # One careful sequential atomic-swap + diagnostic-diff pass; splitting
     # it risks the ordering the comments below call out as load-bearing.
@@ -428,7 +467,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             # entirely so its previously-published ParseResult (if any)
             # stays live instead of being swapped for an empty one.
             return
-        vmh, vsm, fallback_reason = built
+        vmh, vsm, fallback_reason, config = built
 
         # Reuse the last parse only if both inputs and verification agree.
         signature = (vsm.verify_mode, vsm.compute_input_signature())
@@ -471,6 +510,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             vsm=vsm,
             diagnostics=new_diagnostic_state,
             fallback_reason=fallback_reason,
+            bazel_owners=self._bazel_owner_positions(context),
+            parse_mode=config.parse_mode,
+            scope_source_origin=config.scope_source_origin,
         )
 
         # Record the signature only after a successful process()+swap, so a
@@ -490,12 +532,33 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         # unchanged (e.g. close-then-reopen of a clean file) still gets a
         # fresh publish so the client's view can't go stale.
         for uri, diagnostics in new_diagnostic_state.items():
+            owner_scope = ls.store.scope_id_for_uri(uri)
+            if context.parse_mode == ParseMode.BAZEL and (
+                uri in self._unbound_bazel_uris
+                or (owner_scope is not None and owner_scope != scope_id)
+            ):
+                continue
             prev = prev_diagnostic_state.get(uri)
             if (
                 prev is None
                 or _diagnostics_changed(prev, diagnostics)
                 or uri in dirty_uris
             ):
+                if owner_scope == scope_id:
+                    removed.discard(uri)
                 ls.text_document_publish_diagnostics(
                     PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics)
                 )
+
+    def _bazel_owner_positions(self, context: ParseContext):
+        if context.parse_mode != ParseMode.BAZEL:
+            return {}
+        label = BazelScopeStrategy.target_label_from_scope_id(context.scope_id)
+        discoveries = self._ls.bazel_discovery
+        return {
+            uri: position
+            for uri in context.open_files
+            if (discovery := discoveries.get(uri)) is not None
+            and (position := discovery.position()) is not None
+            and position.label == label
+        }

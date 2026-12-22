@@ -33,6 +33,8 @@ not just each piece in isolation.
 # pylint: disable=missing-class-docstring,missing-function-docstring
 # pylint: disable=redefined-outer-name  # pytest fixture names must match the fixture function name for injection
 
+import asyncio
+import shutil
 import sys
 import tempfile
 import urllib.parse
@@ -50,10 +52,24 @@ from pytest_lsp import ClientServerConfig, LanguageClient
 # gap only.
 from python.runfiles import Runfiles  # pylint: disable=import-error
 
+from server.handlers.status import (
+    BAZEL_SCOPE_METHOD,
+    SCOPE_DETAILS_METHOD,
+    SCOPE_FILES_METHOD,
+    SCOPE_STATUS_METHOD,
+    SET_BAZEL_OWNER_METHOD,
+)
+from server.parse_guard import normalize_fs_path
+
 from .conftest import initialize_params, server_env
 from .content import BAZEL_INVALID_TRLC, BAZEL_TYPES_RSL, BAZEL_VALID_TRLC
-from .fake_bazel_main import FAIL_MARKER_NAME
-from .lsp_helpers import open_document, wait_for_diagnostics, wait_for_message
+from .fake_bazel_main import FAIL_MARKER_NAME, QUERY_MARKER_NAME, SECOND_OWNER
+from .lsp_helpers import (
+    clear_diagnostics,
+    open_document,
+    wait_for_diagnostics,
+    wait_for_message,
+)
 
 # Windows-only skip: these tests drive a real fake_bazel.exe py_binary
 # subprocess as the "bazel" executable. On Windows, py_binary's native PE
@@ -125,6 +141,7 @@ def bazel_workspace(tmp_path_factory) -> Path:
     (ws / "MODULE.bazel").write_text("", encoding="utf-8")
     pkg = ws / "pkg"
     pkg.mkdir()
+    (pkg / "BUILD.bazel").touch()
     (pkg / "types.rsl").write_text(BAZEL_TYPES_RSL, encoding="utf-8")
     (pkg / "example.trlc").write_text(BAZEL_VALID_TRLC, encoding="utf-8")
     return ws
@@ -139,6 +156,7 @@ def failing_bazel_workspace(tmp_path_factory) -> Path:
     (ws / "MODULE.bazel").write_text("", encoding="utf-8")
     pkg = ws / "pkg"
     pkg.mkdir()
+    (pkg / "BUILD.bazel").touch()
     (pkg / "types.rsl").write_text(BAZEL_TYPES_RSL, encoding="utf-8")
     (pkg / "example.trlc").write_text(BAZEL_VALID_TRLC, encoding="utf-8")
     (ws / FAIL_MARKER_NAME).write_text("", encoding="utf-8")
@@ -222,17 +240,214 @@ def _dump_server_log() -> None:
     print("[_dump_server_log] --- end ---", file=sys.stderr)
 
 
-async def _start_client(workspace: Path) -> LanguageClient:
+async def _start_client(workspace: Path, choices=None) -> LanguageClient:
     """Start a fresh server subprocess rooted at *workspace*."""
     config = ClientServerConfig(
         server_command=[sys.executable, "-m", "server", "--stdio"],
         server_env=server_env(),
     )
     client = await config.start()
-    client.initialize_result = await client.initialize_session(
-        initialize_params(workspace)
-    )
+    params = initialize_params(workspace)
+    params.initialization_options = {"bazelOwners": choices or {}}
+    client.initialize_result = await client.initialize_session(params)
     return client
+
+
+@pytest.fixture
+def two_owner_workspace(bazel_workspace):
+    pkg = bazel_workspace / "pkg"
+    (pkg / "BUILD.bazel").write_text("two owners", encoding="utf-8")
+    (pkg / "extra.trlc").write_text(BAZEL_INVALID_TRLC, encoding="utf-8")
+    return (
+        bazel_workspace,
+        _make_uri(pkg / "example.trlc"),
+        _make_uri(pkg / "extra.trlc"),
+    )
+
+
+async def _request(client, method, uri, **fields):
+    return await client.protocol.send_request_async(
+        method, {"uri": uri, **fields}
+    )
+
+
+def _open_bazel_file(client, workspace, uri, source=BAZEL_VALID_TRLC):
+    client.set_configuration(
+        _bazel_config(), section="trlcServer", scope_uri=workspace.as_uri()
+    )
+    open_document(client, uri, source)
+
+
+async def _assert_published_scope(client, workspace, uri, position, has_extra):
+    response = await _request(client, SCOPE_FILES_METHOD, uri)
+    paths = {normalize_fs_path(path) for path in response.files}
+    expected = {
+        normalize_fs_path(str(workspace / "pkg" / name))
+        for name in ("example.trlc", "types.rsl")
+    }
+    if has_extra:
+        expected.add(normalize_fs_path(str(workspace / "pkg" / "extra.trlc")))
+    assert paths == expected
+    scope = await _request(client, SCOPE_STATUS_METHOD, uri)
+    assert (scope.bazelOwner.index, scope.bazelOwner.count) == position
+    assert scope.fallbackReason is None
+    details = await _request(client, SCOPE_DETAILS_METHOD, uri)
+    assert details.status.bazelOwner.label == scope.bazelOwner.label
+    assert details.status.fileCount == len(expected)
+    assert {normalize_fs_path(path) for path in details.files} == expected
+
+
+async def test_same_label_in_sibling_bazel_roots_stays_isolated(
+    bazel_workspace,
+):
+    parent = bazel_workspace.parent / "non_bazel"
+    first = Path(shutil.copytree(bazel_workspace, parent / "first"))
+    second = Path(shutil.copytree(bazel_workspace, parent / "second"))
+    first_uri = _make_uri(first / "pkg" / "example.trlc")
+    second_uri = _make_uri(second / "pkg" / "example.trlc")
+    client = await _start_client(parent)
+    try:
+        _open_bazel_file(client, parent, first_uri)
+        assert await wait_for_diagnostics(client, first_uri) == []
+        _open_bazel_file(client, parent, second_uri)
+        assert await wait_for_diagnostics(client, second_uri) == []
+        await _assert_published_scope(client, first, first_uri, (1, 1), False)
+        await _assert_published_scope(
+            client, second, second_uri, (1, 1), False
+        )
+    finally:
+        await client.shutdown_session()
+
+
+async def test_overlapping_owner_cannot_overwrite_open_file_diagnostics(
+    two_owner_workspace,
+):
+    workspace, uri, extra = two_owner_workspace
+    pkg = workspace / "pkg"
+    source = "package Types\nLink example { target = other }\n"
+    other = "package Types\nMyRecord other { x = 1 }\n"
+    (pkg / "types.rsl").write_text(
+        BAZEL_TYPES_RSL + "\ntype Link { target MyRecord }\n", encoding="utf-8"
+    )
+    (pkg / "example.trlc").write_text(source, encoding="utf-8")
+    (pkg / "extra.trlc").write_text(other, encoding="utf-8")
+    client = await _start_client(workspace)
+    try:
+        _open_bazel_file(client, workspace, uri, source)
+        original = await wait_for_diagnostics(client, uri)
+        assert any("other" in diagnostic.message for diagnostic in original)
+        _open_bazel_file(client, workspace, extra, other)
+        assert await wait_for_diagnostics(client, extra) == []
+        await _assert_published_scope(client, workspace, extra, (1, 1), True)
+        assert list(client.diagnostics[uri]) == original
+        clear_diagnostics(client, uri)
+        assert await _request(
+            client, SET_BAZEL_OWNER_METHOD, uri, label=SECOND_OWNER
+        )
+        assert await wait_for_diagnostics(client, uri) == []
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+    finally:
+        await client.shutdown_session()
+
+
+async def test_auto_waits_for_client_consent_before_querying(
+    two_owner_workspace,
+):
+    workspace, uri, extra = two_owner_workspace
+    client = await _start_client(workspace, {uri: SECOND_OWNER})
+    try:
+        config = {**_bazel_config(), "parseMode": "auto"}
+        client.set_configuration(
+            config, section="trlcServer", scope_uri=workspace.as_uri()
+        )
+        open_document(client, uri, BAZEL_VALID_TRLC)
+        assert await wait_for_diagnostics(client, uri) == []
+        initial = await _request(client, SCOPE_STATUS_METHOD, uri)
+        assert (initial.parseMode, initial.scopeSourceOrigin) == (
+            "workspace",
+            "auto",
+        )
+        assert not (workspace / QUERY_MARKER_NAME).exists()
+        assert extra not in client.diagnostics
+
+        client.set_configuration(
+            {**config, "parseMode": "bazel", "scopeSourceOrigin": "auto"},
+            section="trlcServer",
+            scope_uri=workspace.as_uri(),
+        )
+        client.workspace_did_change_configuration(
+            types.DidChangeConfigurationParams(settings=None)
+        )
+        assert await wait_for_diagnostics(client, extra)
+        assert (workspace / QUERY_MARKER_NAME).is_file()
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+        published = await _request(client, SCOPE_STATUS_METHOD, uri)
+        assert published.scopeSourceOrigin == "auto"
+    finally:
+        await client.shutdown_session()
+
+
+@pytest.mark.parametrize(
+    ("graph", "outcome", "notice"),
+    [
+        ("", "missingTarget", "no longer exists"),
+        ("detached owner", "staleOwner", "no longer owns this file"),
+    ],
+)
+async def test_switching_and_stale_owner_reconcile_diagnostics(
+    two_owner_workspace, graph, outcome, notice
+):
+    workspace, uri, extra = two_owner_workspace
+    client = await _start_client(workspace)
+    try:
+        _open_bazel_file(client, workspace, uri)
+        assert await wait_for_diagnostics(client, uri) == []
+        await _assert_published_scope(client, workspace, uri, (1, 2), False)
+        assert await _request(
+            client, SET_BAZEL_OWNER_METHOD, uri, label=SECOND_OWNER
+        )
+        assert await wait_for_diagnostics(client, extra)
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+
+        build = workspace / "pkg" / "BUILD.bazel"
+        build.write_text(graph, encoding="utf-8")
+        clear_diagnostics(client, extra)
+        notification = client.wait_for_notification("trlc/bazelOwnerRemoved")
+        client.workspace_did_change_watched_files(
+            types.DidChangeWatchedFilesParams(
+                changes=[
+                    types.FileEvent(
+                        uri=_make_uri(build), type=types.FileChangeType.Changed
+                    )
+                ]
+            )
+        )
+        await asyncio.wait_for(notification, timeout=15)
+        assert await wait_for_diagnostics(client, extra) == []
+        await _assert_published_scope(client, workspace, uri, (1, 1), False)
+        explained = await _request(client, BAZEL_SCOPE_METHOD, uri)
+        assert explained.outcome == outcome
+        assert explained.preferredOwner is None
+        assert sum(notice in msg.message for msg in client.messages) == 1
+    finally:
+        await client.shutdown_session()
+
+
+async def test_restored_owner_applies_on_first_parse_and_can_reset(
+    two_owner_workspace,
+):
+    workspace, uri, extra = two_owner_workspace
+    client = await _start_client(workspace, {uri: SECOND_OWNER})
+    try:
+        _open_bazel_file(client, workspace, uri)
+        assert await wait_for_diagnostics(client, extra)
+        await _assert_published_scope(client, workspace, uri, (2, 2), True)
+        clear_diagnostics(client, extra)
+        assert await _request(client, SET_BAZEL_OWNER_METHOD, uri, label=None)
+        assert await wait_for_diagnostics(client, extra) == []
+        await _assert_published_scope(client, workspace, uri, (1, 2), False)
+    finally:
+        await client.shutdown_session()
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +534,7 @@ class TestBazelModeSuccess:
             assert "not part of any Bazel TRLC target" in msg.message
             assert uri not in client.diagnostics
 
-            config["bazel"]["ruleClasses"].append("feature_requirements")
+            config["bazel"].pop("ruleClasses")
             client.set_configuration(
                 config,
                 section="trlcServer",

@@ -41,6 +41,7 @@ from lsprotocol.types import (
     DidChangeWorkspaceFoldersParams,
     DidCloseTextDocumentParams,
     DidOpenTextDocumentParams,
+    FileChangeType,
     LogMessageParams,
     MessageType,
     ShowMessageParams,
@@ -73,7 +74,22 @@ def _is_bazel_graph_file(uri: str) -> bool:
     return name in _BAZEL_GRAPH_BASENAMES or name.endswith(".bzl")
 
 
-def _warn_invalid_patterns(ls, config: ServerConfig) -> None:
+def _warn_once(ls, message: str, shown: Optional[Set[str]]) -> None:
+    """Show *message* unless it was already shown during the same
+    configuration refresh: one refresh applies the global configuration and
+    every folder's, which usually inherit the same user settings."""
+    if shown is not None:
+        if message in shown:
+            return
+        shown.add(message)
+    ls.window_show_message(
+        ShowMessageParams(type=MessageType.Warning, message=message)
+    )
+
+
+def _warn_invalid_patterns(
+    ls, config: ServerConfig, shown: Optional[Set[str]] = None
+) -> None:
     """Show one warning naming any ``excludePatterns`` entries that failed to
     compile as regexes.
 
@@ -85,39 +101,40 @@ def _warn_invalid_patterns(ls, config: ServerConfig) -> None:
     if not config.invalid_patterns:
         return
     noun = "pattern" if len(config.invalid_patterns) == 1 else "patterns"
-    ls.window_show_message(
-        ShowMessageParams(
-            type=MessageType.Warning,
-            message=f"TRLC: Ignoring invalid excludePatterns {noun}: "
-            + ", ".join(config.invalid_patterns),
-        )
+    _warn_once(
+        ls,
+        f"TRLC: Ignoring invalid excludePatterns {noun}: "
+        + ", ".join(config.invalid_patterns),
+        shown,
     )
 
 
-def _warn_invalid_rule_classes(ls, config: ServerConfig) -> None:
-    """Show one warning naming any ``bazel.ruleClasses`` entries that
-    aren't valid Starlark identifiers.
-
-    Mirrors :func:`_warn_invalid_patterns`: :meth:`ServerConfig.from_dict`
-    already drops these (they'd otherwise be interpolated unescaped into
-    a `kind()` query — see ``_VALID_RULE_CLASS_RE``), but silently doing so
-    would leave the user with no way to notice a typo'd rule class is
-    simply never matching anything.
-    """
-    if not config.invalid_rule_classes:
-        return
+def _warn_invalid_rule_classes(
+    ls, config: ServerConfig, shown: Optional[Set[str]] = None
+) -> None:
+    """Warn about invalid identifiers in the deprecated strict filter, and
+    when the filter is set but allows no class (every owner is excluded)."""
+    invalid = ", ".join(config.invalid_rule_classes)
     noun = (
         "rule class"
         if len(config.invalid_rule_classes) == 1
         else "rule classes"
     )
-    ls.window_show_message(
-        ShowMessageParams(
-            type=MessageType.Warning,
-            message=f"TRLC: Ignoring invalid bazel.ruleClasses {noun}: "
-            + ", ".join(config.invalid_rule_classes),
+    if config.bazel_rule_classes == ():
+        ignored = f" (ignoring invalid {noun}: {invalid})" if invalid else ""
+        _warn_once(
+            ls,
+            "TRLC: bazel.ruleClasses allows no valid rule class"
+            f"{ignored}, so every Bazel owner is excluded; remove the "
+            "setting to discover owners automatically.",
+            shown,
         )
-    )
+    elif invalid:
+        _warn_once(
+            ls,
+            f"TRLC: Ignoring invalid bazel.ruleClasses {noun}: {invalid}",
+            shown,
+        )
 
 
 def _log_config_applied(
@@ -217,7 +234,10 @@ async def _refetch_folder_config_once(
 
 
 def _apply_config_and_warn(
-    ls, raw_config, folder_uri: Optional[str] = None
+    ls,
+    raw_config,
+    folder_uri: Optional[str] = None,
+    shown: Optional[Set[str]] = None,
 ) -> None:
     """Build a :class:`ServerConfig` from *raw_config* (a raw dict from
     ``workspace/configuration``), apply it, and surface the result to the
@@ -229,8 +249,8 @@ def _apply_config_and_warn(
         if isinstance(raw_config, dict)
         else raw_config
     )
-    _warn_invalid_patterns(ls, config)
-    _warn_invalid_rule_classes(ls, config)
+    _warn_invalid_patterns(ls, config, shown)
+    _warn_invalid_rule_classes(ls, config, shown)
     ls.apply_config(config, folder_uri)
     # trlcServer.logLevel is the one setting shared by both the Python
     # LOGGER stream and the TS client's own logger; this is the single
@@ -259,16 +279,34 @@ def on_watched_files_change(ls, params: DidChangeWatchedFilesParams):
     extension.ts's `synchronize.fileEvents`) reports these regardless of
     whether the file is open.
 
-    A BUILD/BUILD.bazel/*.bzl/WORKSPACE/MODULE.bazel change can alter the
-    Bazel target graph itself, so it gets a full ``"reparse"`` (clears
-    ``bazel_cache``, forcing the next parse to re-run `bazel query`).
-    A plain .rsl/.trlc content change never changes the graph — it only
-    needs to wake the parse worker (``"reparse_files"``); discover()'s
-    fresh re-walk and _validate_scope's own input-signature comparison
-    already pick up the new on-disk state on their own.
+    BUILD changes invalidate the affected package; module and Starlark
+    changes can affect any package. Creating or deleting a source file
+    invalidates its package, since a glob() owner may now list it
+    differently. Content-only edits keep query caches.
     """
-    if any(_is_bazel_graph_file(change.uri) for change in params.changes):
+    graph = [
+        change.uri
+        for change in params.changes
+        if _is_bazel_graph_file(change.uri)
+    ]
+    builds = [
+        uri
+        for uri in graph
+        if os.path.basename(path_from_uri(uri)) in ("BUILD", "BUILD.bazel")
+    ]
+    sources = [
+        change.uri
+        for change in params.changes
+        if change.type in (FileChangeType.Created, FileChangeType.Deleted)
+        and change.uri.endswith((".trlc", ".rsl"))
+    ]
+    if len(graph) != len(builds):
         ls.queue_event("reparse")
+    elif builds or sources:
+        for uri in builds:
+            ls.queue_event("bazel_build", uri)
+        for uri in sources:
+            ls.queue_event("bazel_source", uri)
     else:
         ls.queue_event("reparse_files")
 
@@ -290,12 +328,13 @@ async def on_config_change(ls, _: DidChangeConfigurationParams):
         # A per-item response of None/{} is valid LSP (client has no
         # override for this section) and means "keep current config",
         # not "apply an empty/null override".
+        shown: Set[str] = set()
         if configs and configs[0]:
-            _apply_config_and_warn(ls, configs[0])
+            _apply_config_and_warn(ls, configs[0], shown=shown)
 
         for folder_uri, config in zip(folder_uris, configs[1:]):
             if config and folder_uri in ls.workspace.folders:
-                _apply_config_and_warn(ls, config, folder_uri)
+                _apply_config_and_warn(ls, config, folder_uri, shown)
 
         ls.queue_event("reparse")
     except Exception:  # pylint: disable=broad-exception-caught  # pygls workspace_configuration may raise any exception
@@ -332,7 +371,11 @@ def _parse_all_config(config: ServerConfig) -> ServerConfig:
     cleared by ``ls.queue_event("parse_all")`` instead, forcing a fresh
     `bazel query` on next parse).
     """
-    if config.parse_mode in (ParseMode.WORKSPACE, ParseMode.DIRECTORY):
+    if config.parse_mode in (
+        ParseMode.AUTO,
+        ParseMode.WORKSPACE,
+        ParseMode.DIRECTORY,
+    ):
         return dataclasses.replace(config, parse_mode=ParseMode.REPO)
     return config
 

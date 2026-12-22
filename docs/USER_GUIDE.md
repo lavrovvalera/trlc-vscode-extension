@@ -31,10 +31,15 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   `repo` parse mode, see below).
 - **Rename Symbol** — rename a symbol and update every usage (also
   requires `repo` parse mode for a workspace-wide rename).
-- **Scope status bar** — shows whether the active file's parse scope is
-  up to date. After parsing, its tooltip reports the Verify setting used
-  for the displayed diagnostics. Click it to see and open files in that
-  scope (same as **TRLC: Show Files In Scope** below).
+- **Scope status bar** — a check means a parse scope was published for
+  the active file; a slash-circle means no scope was published, and a
+  warning marks a fallback. These states do not indicate whether TRLC found
+  errors; use the Problems panel for diagnostics. Click the item to see the
+  source and origin, workspace or Bazel root, selected Bazel target, query
+  outcome, and files in scope. `.rsl` files are marked as schemas and can be
+  opened from the list. When multiple Bazel targets can parse the file, the
+  details view offers **Choose Bazel target…** directly. It also links to
+  source selection, the full file list, and the Bazel explanation.
 
 ### Outline and breadcrumbs
 
@@ -122,34 +127,81 @@ every usage or only nearby ones.
 
 | Mode | What gets loaded | Best for | What you'd notice if it's the wrong choice |
 |---|---|---|---|
-| **workspace** (default) | The open file(s), plus any schema (`.rsl`) file they transitively `import` in the same workspace folder. | Everyday interactive editing — fastest mode. | "Find All References" and rename come back incomplete (files outside the open set are invisible to them). |
+| **auto** (default) | The extension asks once per workspace folder before using a detected Bazel workspace. After consent it loads the open file's selected Bazel target; otherwise it loads open files and their imported schemas, like `workspace`. | Everyday editing, with optional target-based discovery in Bazel workspaces. | In open-files mode, references and rename can miss unopened files. Bazel mode reports query failures or missing targets rather than scanning directories. |
+| **workspace** | The open file(s), plus any schema (`.rsl`) file they transitively `import` in the same workspace folder. | Everyday interactive editing — fastest mode. | "Find All References" and rename come back incomplete (files outside the open set are invisible to them). |
 | **directory** | Only the other files in the *same folder* as the open file — nothing from sibling or parent folders. | Large monorepos where two unrelated teams' folders happen to reuse the same definition name. | Cross-folder references (jump to definition into another folder) come back empty. |
 | **repo** | Every `.rsl`/`.trlc` file in the open file's entire workspace folder, walked recursively. | "Find All References" and workspace-wide rename — the only mode that sees every usage. | Slower to parse; two unrelated files anywhere in the folder that happen to share a name produce a false "duplicate definition" error. |
-| **bazel** | The open file's owning Bazel target and its transitive `.rsl` and `.trlc` inputs. If no Bazel workspace is found, it quietly uses **directory** mode. | Monorepos organized into fine-grained Bazel targets, where "everything in this folder" is too broad or too narrow. | If Bazel is present but the query fails or no target owns the file, TRLC reports the problem rather than scanning the directory. |
+| **bazel** | The selected Bazel target for the open file and its transitive `.rsl` and `.trlc` inputs. If no Bazel workspace is found, it uses **directory** mode. | Monorepos organized into fine-grained Bazel targets, where "everything in this folder" is too broad or too narrow. | If Bazel is present but the query fails or no target references the file, TRLC reports the problem rather than scanning the directory. |
 
-The setting is `Trlc Server: Parse Mode` — see [Configuring Parse
-Mode](#configuring-parse-mode) below for where to set it, and [All
-Settings](#all-settings) for the exact tooltip text.
+The default `auto` source is resolved by the VS Code extension. It detects
+Bazel marker files without running Bazel, then asks once per workspace folder:
+**Use Bazel**, **Use folder files**, or **Later**. Choosing **Use Bazel** is
+consent to start Bazel; a dedicated output base starts another Bazel server
+and can use several GB of memory. **Use folder files** selects `repo`.
+**Later** keeps the current open-files behavior and asks again in the next
+VS Code session. An explicitly configured `Trlc Server: Parse Mode` suppresses
+the prompt, and a setting configured later takes precedence over an earlier
+**Use Bazel** answer.
 
 ## Configuring Parse Mode
 
-1. Open Settings:
-   - Windows/Linux: `File > Preferences > Settings`
-   - macOS: `Code > Preferences > Settings`
-2. Search for `trlc` and find `Trlc Server: Parse Mode`.
-3. Select a mode — see the [How TRLC Discovers Files](#how-trlc-discovers-files)
-   table above for what each one loads.
+Use **TRLC: Select Scope Source…** from the Command Palette, or click the
+TRLC status bar item to inspect the active scope. The picker offers
+**Automatic (recommended)**, available Bazel targets, and the `repo`,
+`directory`, and `workspace` sources. Choosing a Bazel target affects only
+the active file; choosing a source affects its workspace folder. **Reset to
+automatic** forgets that folder's source choice and the active file's target
+choice. Changes rebind already-open files; they do not require reopening.
 
-Discovery settings apply to files that are already open; no reopen is needed.
+Hovering the TRLC status bar item shows the scope source, Bazel target,
+file and diagnostic counts, with links to the scope details and the source
+picker. Clicking it opens the scope details: a short summary, the available
+actions, and the files in scope (schemas marked with a structure icon).
+
+Choices are stored locally in VS Code `workspaceState`, separately for each
+workspace folder; Bazel target choices are stored per file. They are never
+written to `settings.json` or `.vscode/`. The effective precedence is: local
+picker choice of a specific source, explicitly set `trlcServer.parseMode`, then
+automatic detection, including a **Use Bazel** answer (a default value from the
+extension manifest is not an explicit setting). Settings remain available for
+users who prefer to configure a source there. See [All Settings](#all-settings)
+for the setting descriptions.
 
 ### Bazel discovery
 
 - If a VS Code workspace folder is part of a Bazel workspace, its enclosing
   Bazel root is used even when the open file is under a nested `MODULE.bazel`.
   To use the nested workspace instead, open it as its own VS Code folder.
-- Use `Trlc Server > Bazel: Rule Classes` to add the actual Bazel rule class
-  (not the public macro name) for custom TRLC rules. Keep the existing entries
-  if the workspace also uses those rules.
+- A rule can own a file if it directly references the file's label in the
+  same Bazel package and its transitive dependencies include a source `.rsl`.
+  The nearest `BUILD` or `BUILD.bazel` determines the package; a file in
+  an ordinary subdirectory need not have a BUILD file of its own.
+- Custom rules, including private rules instantiated by a macro, work without
+  configuration. TRLC follows dependencies such as `spec` and `deps` into
+  other packages and repositories for parse inputs, but does not search those
+  packages for owners. `filegroup`, `genrule`, and `alias` are not owners.
+- Only source `.rsl` and `.trlc` files are parsed. Generated outputs are
+  not added to the scope, even if built separately. The extension never
+  builds outputs to discover a scope.
+- **Migrating from an older release:** remove any `trlcServer.bazel.ruleClasses`
+  override (User, Workspace, or Workspace Folder) to enable automatic
+  discovery. A configured list is still a strict filter on rule class names,
+  not on public macro names. Use the user setting
+  `trlcServer.bazel.ignoredOwnerClasses` if you only want to exclude classes.
+- Rules that list the file in `srcs` are considered first. Rules that
+  reference it only through another attribute, such as a test's `data`, are
+  resolved only when no `srcs` rule qualifies, so opening a file doesn't
+  query their dependencies. By default, the eligible target with the fewest
+  parse files wins, with ties broken by target label.
+  **TRLC: Select Scope Source…** lists eligible
+  targets when Bazel is the active source; choosing one affects only the
+  current file. The status details also offer **Choose Bazel target…** when
+  there are multiple eligible targets. Target choices survive reload in VS
+  Code workspace state, not in `settings.json`; choices for files that no
+  longer exist are forgotten when the extension starts. Choosing a target,
+  including the default one, pins it until **Reset to automatic**. If a
+  selected target is deleted or no longer references the file, TRLC forgets
+  the choice, uses the next eligible target, and shows one notice.
 - Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
   `WORKSPACE`, `WORKSPACE.bazel`, `MODULE.bazel`, `REPO.bazel`, and `.bzl`
   files) refresh discovery and can move open files into a different target
@@ -164,11 +216,12 @@ wording).
 
 | Setting | Default | Description |
 |---|---|---|
-| `Trlc Server: Parse Mode` | `workspace` | Controls file discovery strategy. workspace: open files + includes (fast, interactive); directory: single directory non-recursive (monorepos); repo: all .rsl/.trlc files (needed for rename/references); bazel: Bazel TRLC targets (requires WORKSPACE/MODULE.bazel). |
+| `Trlc Server: Parse Mode` | `auto` | Controls file discovery unless a local scope source is chosen. auto: offer Bazel when detected, otherwise use open files and schemas; workspace: open files and schemas; directory: current directory only; repo: all TRLC files in the workspace folder; bazel: Bazel target inputs. |
 | `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
 | `Trlc Server: Exclude Patterns` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
 | `Trlc Server > Bazel: Executable` | `bazel` | Path to the bazel executable for parseMode: bazel. |
-| `Trlc Server > Bazel: Rule Classes` | *(see package.json)* | Bazel rule class names (internal/private rule names from trlc.bzl) to include in parseMode: bazel discovery. Customize for third-party TRLC macros. |
+| `Trlc Server > Bazel: Rule Classes` (deprecated) | `null` | Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner and shows a warning. |
+| `Trlc Server > Bazel: Ignored Owner Classes` (user setting) | `[]` | Additional Bazel rule classes to exclude from automatic owner discovery. |
 | `Trlc Server > Bazel: Use Shared Server` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `Trlc Server > Bazel: Query Timeout Seconds` | `180` | Timeout (seconds) for a single 'bazel query' call. The first query against a fresh/cold Bazel server (the default unless useSharedServer is true) can take much longer than a warm-server query, especially on large repos or slow filesystems. |
 | `Trlc Server > Hover: Description Component` | `description` | Component name whose string value is shown on hover when hovering a reference to a record object (e.g. the target of a derived_from entry). Set to an empty string to disable. Only affects object instances - hovering a type/tuple/enum name always shows its own TRLC RSL doc comment, independent of this setting. |
@@ -189,8 +242,15 @@ Available via `F1` / Command Palette:
 - **TRLC: Show Output** — open the "[pygls] TrlcLanguageServer" output
   channel (server/client logs and, if enabled, LSP wire trace).
 - **TRLC: Show Files In Scope** — list every file in the active file's
-  current parse scope; pick one to open it. Also reachable by clicking
-  the scope status bar item.
+  current parse scope; pick one to open it. The status bar details view also
+  lists these files and marks `.rsl` schema files.
+- **TRLC: Show Bazel Scope for Current File** — open the Output channel
+  with the Bazel root, eligible and excluded targets, rule classes and macros,
+  closure sizes, selected and published targets, and the last query outcome.
+- **TRLC: Select Scope Source…** — choose Automatic, an eligible Bazel target,
+  or a folder/directory/open-files source. In the status bar details, choose
+  **Change scope source…** to open the same picker. **Reset to automatic**
+  clears the local picker choices.
 
 ## Troubleshooting
 
@@ -203,9 +263,11 @@ Available via `F1` / Command Palette:
   different folders: switch `Trlc Server: Parse Mode` to `directory`.
 - **Rename or "Find All References" missing results**: these require
   `Trlc Server: Parse Mode` set to `repo`.
-- **No TRLC targets or no owning target in `bazel` mode**: check the rule
-  classes setting and the target's `srcs`. Use **TRLC: Show Files In Scope**
-  to inspect its inputs once a scope is available.
+- **No eligible target or only excluded targets in `bazel` mode**: use
+  **TRLC: Show Bazel Scope for Current File**. Check that a rule in the file's
+  package directly references it, that the rule depends on a source `.rsl`,
+  and that no settings filters exclude it. Use **TRLC: Show Files In Scope**
+  to inspect the selected target's inputs once a scope is published.
 - **Partial Bazel query results**: TRLC reports an excerpt of Bazel's error
   output and parses any usable inputs it found. A missing target is reported
   separately from a target with no TRLC inputs. Fix the Bazel error or target

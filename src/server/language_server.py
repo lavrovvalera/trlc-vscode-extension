@@ -39,9 +39,16 @@ import logging
 import os
 from typing import Optional
 
+from lsprotocol.types import MessageType, ShowMessageParams
 from pygls.lsp.server import LanguageServer
 
-from .bazel import BazelManagerCache, resolve_bazel_manager
+from .bazel import (
+    BazelManagerCache,
+    BazelUnavailable,
+    BazelWorkspaceNotFoundError,
+    resolve_bazel_manager,
+)
+from .bazel_owners import OwnerDiscovery, discover_owners, select_owner
 from .context_store import ContextStore
 from .file_handler import File_Handler
 from .handlers import (
@@ -62,10 +69,14 @@ from .logging_config import attach_output_channel_handler, level_from_name
 from .parse_context import ParseContext
 from .parse_engine import ParseEngine
 from .reference_resolver import ReferenceResolver
-from .scope_strategies import get_scope_strategy, report_bazel_query_progress
+from .scope_strategies import (
+    BazelScopeStrategy,
+    get_scope_strategy,
+    report_bazel_query_progress,
+)
 from .server_config import ServerConfig
 from .server_protocol import HandlerModule
-from .token_utils import folder_for_uri, path_from_uri
+from .token_utils import folder_for_uri, normalize_fs_path, path_from_uri
 
 LOGGER = logging.getLogger(__name__)
 
@@ -92,6 +103,8 @@ class TrlcLanguageServer(LanguageServer):
         self.fh = File_Handler()
         self.refs = ReferenceResolver()
         self.bazel_cache = BazelManagerCache()
+        self.bazel_discovery: dict[str, OwnerDiscovery] = {}
+        self.bazel_selections: dict[str, str] = {}
         self.engine = ParseEngine(self)
 
     def _register_handlers(self) -> None:
@@ -175,36 +188,99 @@ class TrlcLanguageServer(LanguageServer):
         # invokes it).
         strategy = get_scope_strategy(config.parse_mode)
         return strategy.scope_id(
-            uri, folder_uri, config, lambda: self._resolve_bazel_target(uri)
+            uri,
+            folder_uri,
+            config,
+            lambda: TrlcLanguageServer._bazel_scope_segment(self, uri),
         )
 
-    def _resolve_bazel_target(self, uri: str) -> Optional[str]:
-        """Resolve a document URI to its owning Bazel target label.
+    def _bazel_scope_segment(self, uri: str) -> Optional[str]:
+        label = self._resolve_bazel_target(uri)
+        discovery = self.bazel_discovery.get(uri)
+        if label and discovery and discovery.root:
+            return BazelScopeStrategy.scope_segment(
+                label, normalize_fs_path(discovery.root)
+            )
+        return label
 
-        Looks the file up in the (cached) BazelTargetManager's file→target
-        map. Returns the most specific target label, or ``None`` when
-        resolution succeeded but the file simply isn't part of any TRLC
-        target. Lets :class:`~server.bazel.BazelUnavailable`
-        propagate when Bazel itself can't be used — the sole caller,
-        :meth:`~server.scope_strategies.BazelScopeStrategy.scope_id`,
-        turns that into "no scope" rather than a directory-scoped fallback.
-        """
+    def _resolve_bazel_target(self, uri: str) -> Optional[str]:
+        """Resolve the best package-local owner for an open file."""
         file_path = path_from_uri(uri)
         config = self.get_config_for_uri(uri)
         folder_uri = folder_for_uri(uri, self.workspace.folders)
         workspace_folder = path_from_uri(folder_uri) if folder_uri else None
         folder_path = os.path.dirname(file_path)
         with report_bazel_query_progress(self):
-            manager = resolve_bazel_manager(
-                self, folder_path, config, workspace_folder
+            try:
+                manager = resolve_bazel_manager(
+                    self, folder_path, config, workspace_folder
+                )
+            except BazelWorkspaceNotFoundError as error:
+                self.bazel_discovery[uri] = OwnerDiscovery(
+                    None, "noWorkspace", detail=str(error)
+                )
+                raise
+            except BazelUnavailable as error:
+                self.bazel_discovery[uri] = OwnerDiscovery(
+                    None, "failed", detail=str(error)
+                )
+                raise
+            discovery = select_owner(
+                discover_owners(manager, file_path, config),
+                self.bazel_selections.get(uri),
+                manager.files_for_target,
             )
-            labels = manager.targets_for_file(file_path)
-        if not labels:
-            return None
-        # Deterministic tie-break: shortest label (shortest package path),
-        # then lexical, so a file shared by multiple targets always maps to
-        # the same scope.
-        return min(labels, key=lambda label: (len(label), label))
+        self.bazel_discovery[uri] = discovery
+        return self._report_bazel_discovery(uri, discovery)
+
+    def _report_bazel_discovery(
+        self, uri: str, discovery: OwnerDiscovery
+    ) -> str:
+        reason = discovery.detail
+        if discovery.removed:
+            self.bazel_selections.pop(uri, None)
+            self.protocol.notify(
+                status.BAZEL_OWNER_REMOVED_METHOD,
+                {"uri": uri, "label": discovery.removed},
+            )
+            fallback = (
+                f"using {discovery.selected} instead"
+                if discovery.selected
+                else "no eligible owner remains"
+            )
+            reason_text = (
+                "no longer exists"
+                if discovery.outcome == "missingTarget"
+                else "no longer owns this file as an eligible target"
+            )
+            self.window_show_message(
+                ShowMessageParams(
+                    type=MessageType.Warning,
+                    message=f"TRLC: Bazel target {discovery.removed} {reason_text}; {fallback}.",
+                )
+            )
+            self.bazel_cache.update_scope_warning(uri, None)
+            if not discovery.selected:
+                raise BazelUnavailable(reason)
+            return discovery.selected
+        if not discovery.selected:
+            reason = reason or (
+                "File is not part of any Bazel TRLC target with a source schema"
+                if not discovery.owners
+                else "File is not part of any Bazel TRLC target after owner filtering"
+            )
+            reason += "; this scope will not be parsed."
+        BazelScopeStrategy.report_warning(
+            self,
+            uri,
+            reason,
+            MessageType.Error
+            if discovery.outcome == "failed"
+            else MessageType.Warning,
+        )
+        if not discovery.selected:
+            raise BazelUnavailable(reason)
+        return discovery.selected
 
     def get_context_for_uri(self, uri: str) -> Optional[ParseContext]:
         """Get the parse context for a document URI.

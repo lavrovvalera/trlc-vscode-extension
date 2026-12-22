@@ -42,11 +42,14 @@ import pytest
 from lsprotocol.types import MessageType
 
 from server.bazel import (
+    BazelClient,
     BazelManagerCache,
     BazelTargetClosure,
+    BazelTargetManager,
     BazelUnavailable,
     BazelWorkspaceNotFoundError,
 )
+from server.bazel_owners import discover_owners
 from server.file_handler import File_Handler
 from server.scope_strategies import (
     BazelScopeStrategy,
@@ -270,7 +273,7 @@ class TestBazelUnavailablePopupNoFallback:
         return ServerConfig(
             parse_mode=ParseMode.BAZEL,
             bazel_executable="bazel",
-            bazel_rule_classes=["_trlc_specification"],
+            bazel_rule_classes=("_trlc_specification",),
             bazel_use_shared_server=False,
         )
 
@@ -380,8 +383,8 @@ class TestBazelUnavailablePopupNoFallback:
         fake_ls.window_show_message.assert_called_once()
         msg_params = fake_ls.window_show_message.call_args[0][0]
         assert msg_params.type == MessageType.Warning
-        assert "No TRLC targets found in Bazel query" in msg_params.message
-        assert str(exc_info.value) == "No TRLC targets found in Bazel query"
+        assert "not part of any Bazel TRLC target" in msg_params.message
+        assert "not part of any Bazel TRLC target" in str(exc_info.value)
 
     def test_unexpected_deps_error_propagates_without_fallback(self, tmp_path):
         """Unexpected failures are left to the parse worker's scope guard."""
@@ -637,16 +640,12 @@ class TestBazelUnavailablePopupNoFallback:
         self, tmp_path, has_target
     ):
         (tmp_path / "MODULE.bazel").touch()
-        source = tmp_path / "req.trlc"
+        (tmp_path / "BUILD.bazel").touch()
+        source = tmp_path / "req.rsl"
         source.write_text("package Example\n")
-        label = "//:req" if has_target else str(tmp_path)
-        scope_id = encode_scope_id(tmp_path.as_uri(), label)
-        fake_ls = _fake_ls()
-        fake_ls.bazel_cache = BazelManagerCache()
-        vsm = RecordingVSM()
         listing = (
             '<query><rule class="_trlc_specification" name="//:req">'
-            '<list name="srcs"><label value="//:req.trlc"/></list>'
+            '<list name="srcs"><label value="//:req.rsl"/></list>'
             "</rule></query>"
             if has_target
             else "<query/>"
@@ -657,31 +656,23 @@ class TestBazelUnavailablePopupNoFallback:
         closure = CompletedProcess(
             [],
             0,
-            f'<query><source-file location="{source.as_posix()}:1:1"/></query>',
+            (
+                '<query><rule name="//:req"/>'
+                f'<source-file location="{source.as_posix()}:1:1"/></query>'
+            ),
             "",
         )
         with patch(
             "server.bazel.subprocess.run", side_effect=[partial, closure]
         ) as query:
-            strategy = BazelScopeStrategy()
-            if has_target:
-                strategy.discover(
-                    vsm, str(tmp_path), self._config(), fake_ls, scope_id
-                )
-                assert source.as_posix() in vsm.registered_files
-                assert query.call_count == 2
-            else:
-                with pytest.raises(BazelUnavailable, match="partial results"):
-                    strategy.discover(
-                        vsm, str(tmp_path), self._config(), fake_ls, scope_id
-                    )
-                assert not vsm.registered_files
-                query.assert_called_once()
-        fake_ls.window_show_message.assert_called_once()
-        message = fake_ls.window_show_message.call_args[0][0].message
-        assert "partial results" in message
-        assert "error loading package 'unrelated'" in message
-        assert "No TRLC targets" not in message
+            manager = BazelTargetManager(
+                BazelClient(str(tmp_path)), str(tmp_path)
+            )
+            discovery = discover_owners(manager, str(source), self._config())
+        assert query.call_count == (2 if has_target else 1)
+        assert bool(discovery.eligible) == has_target
+        assert discovery.outcome == "partial"
+        assert "error loading package 'unrelated'" in discovery.detail
 
 
 class TestGetScopeIdWorkspaceFallback:

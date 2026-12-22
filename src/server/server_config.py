@@ -27,12 +27,14 @@ populated from the VS Code extension configuration JSON.
 
 import enum
 import re
-from dataclasses import dataclass, field
-from typing import List, Tuple
+from dataclasses import dataclass
+from typing import List, Literal, Tuple
 
 
 class ParseMode(enum.Enum):
     """Controls which files are included in each TRLC parse cycle.
+
+    AUTO      — use WORKSPACE unless the client resolves a detected source.
 
     WORKSPACE — only the files currently open in the editor plus their
                 transitive RSL includes.  Fast; used for interactive editing.
@@ -50,33 +52,16 @@ class ParseMode(enum.Enum):
                 is auto-detected; requires a WORKSPACE/MODULE.bazel file.
     """
 
+    AUTO = "auto"
     WORKSPACE = "workspace"
     DIRECTORY = "directory"
     REPO = "repo"
     BAZEL = "bazel"
 
 
-#: A Bazel rule-class name (Starlark identifier): letters, digits,
-#: underscore, not starting with a digit. bazel.ruleClasses entries are
-#: interpolated unescaped into a `kind("a|b|c", //...)` query string (see
-#: BazelClient.find_trlc_targets) — this guards against a misconfigured
-#: entry (regex metacharacters, embedded quotes) producing a malformed or
-#: surprising query rather than the "no such rule class" the user expects.
+#: A Starlark identifier used for a rule class.
 _VALID_RULE_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-#: Default Bazel rule classes that produce TRLC source files.
-#: Mirrored in package.json's trlcServer.bazel.ruleClasses default - keep
-#: both lists in sync by hand if this changes.
-DEFAULT_TRLC_RULE_CLASSES: List[str] = [
-    "_trlc_specification",
-    "_trlc_requirement",
-    "_trlc_rst",
-    "_score_requirements_rule",
-    "feature_requirements",
-    "component_requirements",
-    "assumed_system_requirements",
-    "fmea",
-]
+ScopeSourceOrigin = Literal["auto", "chosen", "setting"]
 
 
 @dataclass(frozen=True)
@@ -92,7 +77,8 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
     thread (see :func:`~server.parse_engine.ParseEngine._build_vsm`).
     """
 
-    parse_mode: ParseMode = ParseMode.WORKSPACE
+    parse_mode: ParseMode = ParseMode.AUTO
+    scope_source_origin: ScopeSourceOrigin = "auto"
     verify_mode: bool = True
     exclude_patterns: Tuple[str, ...] = ()
     #: Exclude patterns from :meth:`from_dict` that failed ``re.compile``.
@@ -101,9 +87,8 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
     #: exclusion the user has no way to notice.
     invalid_patterns: Tuple[str, ...] = ()
     bazel_executable: str = "bazel"
-    bazel_rule_classes: Tuple[str, ...] = field(
-        default_factory=lambda: tuple(DEFAULT_TRLC_RULE_CLASSES)
-    )
+    bazel_rule_classes: Tuple[str, ...] | None = None
+    bazel_ignored_owner_classes: Tuple[str, ...] = ()
     #: bazel.ruleClasses entries from :meth:`from_dict` that aren't valid
     #: Starlark identifiers (see ``_VALID_RULE_CLASS_RE``). Kept alongside,
     #: same rationale as ``invalid_patterns``.
@@ -130,7 +115,7 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         """Create a :class:`ServerConfig` from a raw workspace configuration
         dict as received from ``workspace/configuration``.
 
-        Keys: parseMode (directory/workspace/repo/bazel), verify,
+        Keys: parseMode (auto/directory/workspace/repo/bazel), verify,
         excludePatterns, bazel.executable, bazel.ruleClasses,
         bazel.useSharedServer, bazel.queryTimeoutSeconds,
         hover.descriptionComponent, logLevel.
@@ -140,27 +125,28 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
         """
         raw_mode = d.get("parseMode")
         if not raw_mode:
-            legacy_parsing = d.get("parsing", "workspace")
-            _legacy_map = {
+            raw_mode = {
                 "partial": "workspace",
                 "full": "repo",
-            }
-            raw_mode = _legacy_map.get(
-                str(legacy_parsing).lower(), "workspace"
-            )
+            }.get(str(d.get("parsing", "")).lower(), "auto")
 
-        _mode_map = {
-            "directory": ParseMode.DIRECTORY,
-            "workspace": ParseMode.WORKSPACE,
-            "repo": ParseMode.REPO,
-            "bazel": ParseMode.BAZEL,
-        }
-        mode = _mode_map.get(str(raw_mode).lower(), ParseMode.WORKSPACE)
+        mode = next(
+            (
+                mode
+                for mode in ParseMode
+                if mode.value == str(raw_mode).lower()
+            ),
+            ParseMode.AUTO,
+        )
+        origin = d.get("scopeSourceOrigin")
+        if origin not in ("auto", "chosen", "setting"):
+            origin = "auto" if mode == ParseMode.AUTO else "setting"
         verify = d.get("verify")
         patterns = d.get("excludePatterns")
         bazel = d.get("bazel", {}) or {}
         bazel_executable = bazel.get("executable", "bazel")
         bazel_rule_classes = bazel.get("ruleClasses")
+        ignored_owner_classes = bazel.get("ignoredOwnerClasses")
         bazel_use_shared = bazel.get("useSharedServer", False)
         raw_timeout = bazel.get("queryTimeoutSeconds")
         try:
@@ -193,15 +179,9 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
                     valid_rule_classes.append(rule_class)
                 else:
                     invalid_rule_classes.append(rule_class)
-            # An empty result (every entry invalid) would make the `kind()`
-            # query match nothing at all — worse than useless — so fall
-            # back to the defaults rather than silently discovering zero
-            # targets forever.
-            bazel_rule_classes = tuple(
-                valid_rule_classes or DEFAULT_TRLC_RULE_CLASSES
-            )
+            bazel_rule_classes = tuple(valid_rule_classes)
         else:
-            bazel_rule_classes = tuple(DEFAULT_TRLC_RULE_CLASSES)
+            bazel_rule_classes = None
 
         valid_patterns: List[str] = []
         invalid_patterns: List[str] = []
@@ -217,11 +197,17 @@ class ServerConfig:  # pylint: disable=too-many-instance-attributes  # one field
 
         return cls(
             parse_mode=mode,
+            scope_source_origin=origin,
             verify_mode=bool(verify) if verify is not None else True,
             exclude_patterns=tuple(valid_patterns),
             invalid_patterns=tuple(invalid_patterns),
             bazel_executable=str(bazel_executable),
             bazel_rule_classes=bazel_rule_classes,
+            bazel_ignored_owner_classes=(
+                tuple(str(entry) for entry in ignored_owner_classes)
+                if isinstance(ignored_owner_classes, list)
+                else ()
+            ),
             invalid_rule_classes=tuple(invalid_rule_classes),
             bazel_use_shared_server=bool(bazel_use_shared),
             bazel_query_timeout_seconds=bazel_query_timeout,

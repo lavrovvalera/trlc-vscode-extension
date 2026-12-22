@@ -62,13 +62,13 @@ def rename_fn(fake_ls):
 
 
 class TestRename:
+    @pytest.mark.parametrize("mode", [ParseMode.AUTO, ParseMode.WORKSPACE])
     def test_rename_in_workspace_mode_returns_empty_edit_with_warning(
-        self, fake_ls, rename_fn, rsl_path
+        self, fake_ls, rename_fn, rsl_path, mode
     ):
         """Rename is blocked in WORKSPACE mode (partial parse)."""
-        # Given: the default config, which is WORKSPACE mode
-        # default config is WORKSPACE
-        assert fake_ls.config.parse_mode is ParseMode.WORKSPACE
+        # Given: open-files-only parsing (auto falls back to it before consent)
+        fake_ls.config = replace(fake_ls.config, parse_mode=mode)
         uri = uri_from_file(rsl_path)
         params = _rename_params(uri, line=2, col=5)
         # When: rename is requested

@@ -159,6 +159,8 @@ class FakeLanguageServer(HandlerRegistryMixin):
     fh: File_Handler = field(default_factory=File_Handler)
     refs: ReferenceResolver = field(init=False)
     bazel_cache: BazelManagerCache = field(default_factory=BazelManagerCache)
+    bazel_discovery: dict = field(default_factory=dict)
+    bazel_selections: dict = field(default_factory=dict)
     workspace: Any = field(default_factory=_make_workspace_stub)
     _msgs: list = field(default_factory=list)
     _logs: list = field(default_factory=list)
@@ -229,7 +231,9 @@ class FakeLanguageServer(HandlerRegistryMixin):
         def factory():
             return ParseContext(
                 scope_id=scope_id,
-                result=ParseResult(vsm=vsm),
+                result=ParseResult(
+                    vsm=vsm, parse_mode=parse_mode or self.config.parse_mode
+                ),
                 parse_mode=parse_mode or self.config.parse_mode,
             )
 

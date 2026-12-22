@@ -36,6 +36,7 @@ lightweight stub of everything else (no live pygls transport needed).
 
 import asyncio
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
@@ -57,12 +58,19 @@ from lsprotocol.types import (
     TextDocumentItem,
 )
 
-from server.bazel import BazelManagerCache
+from server.bazel import (
+    BazelClient,
+    BazelManagerCache,
+    BazelTarget,
+    BazelTargetClosure,
+    BazelTargetManager,
+)
 from server.context_store import ContextStore
 from server.file_handler import File_Handler
 from server.handlers import lifecycle as lifecycle_mod
 from server.language_server import TrlcLanguageServer
 from server.parse_engine import ParseEngine
+from server.scope_strategies import BazelScopeStrategy
 from server.server_config import ParseMode, ServerConfig
 from server.token_utils import folder_for_uri
 
@@ -98,6 +106,8 @@ class LifecycleTestServer(HandlerRegistryMixin):
     store: ContextStore = field(default_factory=ContextStore)
     fh: File_Handler = field(default_factory=File_Handler)
     bazel_cache: BazelManagerCache = field(default_factory=BazelManagerCache)
+    bazel_discovery: dict = field(default_factory=dict)
+    bazel_selections: dict = field(default_factory=dict)
     work_done_progress: Any = field(default_factory=MagicMock)
     CONFIGURATION_SECTION: str = "trlcServer"  # pylint: disable=invalid-name  # ALL_CAPS class constant
     _events: list = field(default_factory=list)
@@ -406,6 +416,43 @@ class TestDidOpen:
         warnings = [m for m in server._msgs if "[unterminated" in m.message]
         assert len(warnings) == 1
 
+    @pytest.mark.parametrize("rule_classes", [[], ["not-an-identifier"]])
+    def test_rule_class_filter_that_allows_nothing_warns(
+        self, server, handlers, rule_classes
+    ):
+        """An empty (or all-invalid) deprecated strict filter excludes every
+        Bazel owner, which is never what a user wants silently."""
+        server._configuration_response = [
+            {"bazel": {"ruleClasses": rule_classes}}
+        ]
+        uri = f"{FOLDER_URI}/a.rsl"
+        server.workspace = _make_workspace({uri: ""})
+        _run(handlers["did_open"](server, _open_params(uri)))
+        warnings = [
+            m.message for m in server._msgs if "ruleClasses" in m.message
+        ]
+        assert len(warnings) == 1
+        assert "every Bazel owner" in warnings[0]
+        assert all(entry in warnings[0] for entry in rule_classes)
+
+    def test_config_refresh_shows_each_warning_once(self, server, handlers):
+        """One refresh applies the global and every folder configuration,
+        which usually inherit the same user settings."""
+        uri = f"{FOLDER_URI}/a.rsl"
+        server.workspace = _make_workspace({uri: ""})
+        server._configuration_response = [
+            {"excludePatterns": ["[bad"]},
+            {"excludePatterns": ["[bad"]},
+        ]
+        _run(
+            handlers["config_change"](
+                server, DidChangeConfigurationParams(settings=None)
+            )
+        )
+        assert [m.message for m in server._msgs if "[bad" in m.message] == [
+            "TRLC: Ignoring invalid excludePatterns pattern: [bad"
+        ]
+
 
 # pylint: disable-next=too-few-public-methods  # minimal data-holder stand-in; __init__ + window_log_message is the only interface needed
 class _FakeLsForLogging:
@@ -513,6 +560,12 @@ def bazel_document(server, tmp_path, monkeypatch):
         "_resolve_bazel_target",
         lambda uri: TrlcLanguageServer._resolve_bazel_target(server, uri),
     )
+    monkeypatch.setattr(
+        server,
+        "_report_bazel_discovery",
+        partial(TrlcLanguageServer._report_bazel_discovery, server),
+        raising=False,
+    )
     return folder_uri, uri
 
 
@@ -521,12 +574,21 @@ def test_rule_class_change_rebinds_previously_unowned_file(
 ):
     folder_uri, uri = bazel_document
 
-    def build(_root, config):
-        labels = (
-            ["//:owner"] if "custom_trlc" in config.bazel_rule_classes else []
+    def build(root, _config):
+        return SimpleNamespace(
+            workspace_root=root,
+            source_label=lambda _: None,
+            direct_owners=lambda _: (
+                [BazelTarget("//:owner", "", "owner", "custom_trlc")],
+                None,
+            ),
+            files_for_target=lambda _: BazelTargetClosure(["types.rsl"]),
         )
-        return SimpleNamespace(targets_for_file=lambda _: labels)
 
+    server.apply_config(
+        ServerConfig(parse_mode=ParseMode.BAZEL, bazel_rule_classes=()),
+        folder_uri,
+    )
     with patch(
         "server.bazel.build_target_manager", side_effect=build
     ) as manager:
@@ -541,7 +603,11 @@ def test_rule_class_change_rebinds_previously_unowned_file(
                 server, DidChangeConfigurationParams(settings=None)
             )
         )
-    assert server.store.scope_id_for_uri(uri) == f"{folder_uri}:://:owner"
+    scope = server.store.scope_id_for_uri(uri)
+    assert (
+        scope.partition(BazelScopeStrategy.ROOT_SEPARATOR)[0]
+        == f"{folder_uri}:://:owner"
+    )
     assert manager.call_count == 2
 
 
@@ -549,19 +615,34 @@ def test_rule_class_change_rebinds_previously_unowned_file(
     "graph_file", ["BUILD", "MODULE.bazel", "reqs.bzl", None]
 )
 def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
-    server, handlers, bazel_document, graph_file
+    server, handlers, bazel_document, graph_file, tmp_path
 ):
     folder_uri, uri = bazel_document
-    managers = [
-        SimpleNamespace(targets_for_file=lambda _, labels=labels: labels)
-        for labels in ([], ["//:owner"], ["//:renamed"])
-    ]
-    with patch(
-        "server.bazel.build_target_manager", side_effect=managers
-    ) as build:
+    (tmp_path / "BUILD").touch()
+    client = BazelClient(str(tmp_path))
+    label = None
+
+    def direct_owners(_):
+        return ([BazelTarget(label, "", "", "custom")] if label else [], None)
+
+    with (
+        patch(
+            "server.bazel.BazelClient.direct_owners", side_effect=direct_owners
+        ) as query,
+        patch.object(
+            BazelTargetManager,
+            "_resolve_target_closure",
+            return_value=BazelTargetClosure(["types.rsl"]),
+        ),
+        patch(
+            "server.bazel.BazelClient.package_file_label",
+            wraps=client.package_file_label,
+        ),
+    ):
         _run(handlers["did_open"](server, _open_params(uri)))
         previous = server.store.scope_id_for_uri(uri)
         for target in ("//:owner", "//:renamed"):
+            label = target
             if graph_file is None:
                 server.get_handler("extension.parseAll")(server)
             else:
@@ -569,11 +650,14 @@ def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
                     server, _watched_change(f"{folder_uri}/{graph_file}")
                 )
             assert (
-                server.store.scope_id_for_uri(uri) == f"{folder_uri}::{target}"
+                server.store.scope_id_for_uri(uri).partition(
+                    BazelScopeStrategy.ROOT_SEPARATOR
+                )[0]
+                == f"{folder_uri}::{target}"
             )
             assert server.store.get_context(previous) is None
             previous = server.store.scope_id_for_uri(uri)
-    assert build.call_count == 3
+    assert query.call_count == 3
 
 
 class TestDidClose:
@@ -702,16 +786,18 @@ class TestWatchedFilesChange:
         assert ("reparse_files", None, None) in server._events
         assert ("reparse", None, None) not in server._events
 
-    def test_build_file_change_queues_a_full_reparse(self, server, handlers):
-        """A BUILD file change can alter the Bazel target graph itself, so
-        it gets the full ``reparse`` (which clears bazel_cache, forcing the
-        next parse to re-run `bazel query`)."""
+    def test_build_file_change_queues_package_invalidation(
+        self, server, handlers
+    ):
         # When: the client reports a BUILD file change
         handlers["watched_files"](
             server, _watched_change(f"{FOLDER_URI}/pkg/BUILD.bazel")
         )
-        # Then: a full reparse is queued
-        assert ("reparse", None, None) in server._events
+        assert (
+            "bazel_build",
+            f"{FOLDER_URI}/pkg/BUILD.bazel",
+            None,
+        ) in server._events
 
     def test_bzl_file_change_queues_a_full_reparse(self, server, handlers):
         """A .bzl macro file change can also alter the target graph."""
@@ -722,12 +808,10 @@ class TestWatchedFilesChange:
         # Then: a full reparse is queued
         assert ("reparse", None, None) in server._events
 
-    def test_mixed_batch_with_one_build_file_queues_a_full_reparse(
+    def test_mixed_batch_with_one_build_file_queues_package_invalidation(
         self, server, handlers
     ):
-        """A single batched notification with both a content change and a
-        BUILD change still gets the full reparse — any graph-relevant file
-        in the batch is enough."""
+        """A BUILD refresh also handles other changed parse inputs."""
         params = DidChangeWatchedFilesParams(
             changes=[
                 FileEvent(
@@ -740,8 +824,24 @@ class TestWatchedFilesChange:
         )
         # When: the batch is reported
         handlers["watched_files"](server, params)
-        # Then: a full reparse is queued
-        assert ("reparse", None, None) in server._events
+        assert (
+            "bazel_build",
+            f"{FOLDER_URI}/pkg/BUILD",
+            None,
+        ) in server._events
+        assert ("reparse_files", None, None) not in server._events
+
+    @pytest.mark.parametrize(
+        "change_type", [FileChangeType.Created, FileChangeType.Deleted]
+    )
+    def test_created_or_deleted_source_invalidates_its_package(
+        self, server, handlers, change_type
+    ):
+        """A glob() owner lists a different file set after a source file is
+        created or deleted, so its package's cached closures are stale."""
+        uri = f"{FOLDER_URI}/pkg/new.trlc"
+        handlers["watched_files"](server, _watched_change(uri, change_type))
+        assert ("bazel_source", uri, None) in server._events
         assert ("reparse_files", None, None) not in server._events
 
 
@@ -752,8 +852,8 @@ class TestCmdParseAll:
         server,
         handlers,  # pylint: disable=unused-argument  # fixture triggers handler registration as side effect
     ):
-        # Given: a default config and a folder config, neither in REPO mode
-        server.apply_config(ServerConfig(parse_mode=ParseMode.WORKSPACE))
+        # Given: a default auto config and a folder config, neither in REPO mode
+        server.apply_config(ServerConfig(parse_mode=ParseMode.AUTO))
         server.apply_config(
             ServerConfig(parse_mode=ParseMode.DIRECTORY), FOLDER_URI
         )

@@ -171,6 +171,11 @@ export interface PreparedExtension {
     /** Writable workspace folder containing the copied test fixtures. */
     workspaceDir: string;
     /**
+     * Two-folder `.code-workspace` (the fixtures above plus a second copy)
+     * so scope-source choices can be checked per workspace folder.
+     */
+    workspaceFile: string;
+    /**
      * Short (`/tmp/...`) user-data-dir/extensions-dir root. @vscode/test-
      * electron defaults both under cwd/.vscode-test/ - under Bazel that's a
      * deeply nested runfiles path, long enough to blow the ~107 char AF_UNIX
@@ -249,27 +254,35 @@ export function prepareExtension(sampleTrlcOverride?: string): PreparedExtension
         )
     );
 
-    fs.mkdirSync(path.join(workspaceDir, ".vscode"), { recursive: true });
+    const secondDir = path.join(root, "second");
+    copyRecursive(resolveRepoPath("tests/fixtures"), secondDir);
+
+    // Window-scoped settings are ignored in folder settings of a multi-root
+    // workspace, so they live in the .code-workspace file instead.
+    const workspaceFile = path.join(root, "e2e.code-workspace");
     fs.writeFileSync(
-        path.join(workspaceDir, ".vscode", "settings.json"),
+        workspaceFile,
         JSON.stringify(
             {
-                // Packages come from the seeded python-deps/ above (via
-                // PYTHONPATH, see serverEnv.ts), so any working interpreter
-                // does - no trlc/pygls/lsprotocol needs to be preinstalled
-                // on it.
-                "python.defaultInterpreterPath":
-                    process.env.E2E_PYTHON_EXECUTABLE ?? "/usr/bin/python3",
-                // Maximum verbosity so a failed run's pygls-<pid>.log
-                // (dumped by runTest.ts on failure) has the most detail to
-                // diagnose from, without needing to reproduce interactively
-                // first.
-                "trlcServer.logLevel": "debug",
+                folders: [{ path: workspaceDir }, { path: secondDir }],
+                settings: {
+                    // Packages come from the seeded python-deps/ above (via
+                    // PYTHONPATH, see serverEnv.ts), so any working
+                    // interpreter does - no trlc/pygls/lsprotocol needs to
+                    // be preinstalled on it.
+                    "python.defaultInterpreterPath":
+                        process.env.E2E_PYTHON_EXECUTABLE ?? "/usr/bin/python3",
+                    // Maximum verbosity so a failed run's pygls-<pid>.log
+                    // (dumped by runTest.ts on failure) has the most detail
+                    // to diagnose from, without needing to reproduce
+                    // interactively first.
+                    "trlcServer.logLevel": "debug",
+                },
             },
             null,
             4
         )
     );
 
-    return { extensionDevelopmentPath, workspaceDir, shortDataRoot: root };
+    return { extensionDevelopmentPath, workspaceDir, workspaceFile, shortDataRoot: root };
 }

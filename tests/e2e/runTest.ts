@@ -73,7 +73,7 @@ async function main(): Promise<void> {
         fs.readFileSync(resolveRepoPath("tests/e2e/e2e_smoke.json"), "utf-8")
     );
 
-    const { extensionDevelopmentPath, workspaceDir, shortDataRoot } = prepareExtension(
+    const { extensionDevelopmentPath, workspaceFile, shortDataRoot } = prepareExtension(
         scenarios.completionDotTrigger.sampleText
     );
     const extensionTestsPath = path.resolve(__dirname, "suite", "index");
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
             extensionDevelopmentPath,
             extensionTestsPath,
             launchArgs: [
-                workspaceDir,
+                workspaceFile,
                 "--no-sandbox",
                 `--user-data-dir=${path.join(shortDataRoot, "user-data")}`,
                 `--extensions-dir=${path.join(shortDataRoot, "extensions")}`,

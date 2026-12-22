@@ -107,6 +107,14 @@
             {
                 "command": "extension.showTrlcFilesInScope",
                 "title": "TRLC: Show Files In Scope"
+            },
+            {
+                "command": "extension.showTrlcBazelScope",
+                "title": "TRLC: Show Bazel Scope for Current File"
+            },
+            {
+                "command": "extension.selectTrlcScopeSource",
+                "title": "TRLC: Select Scope Source…"
             }
         ],
         "configuration": {
@@ -116,9 +124,9 @@
                 "trlcServer.parseMode": {
                     "scope": "resource",
                     "type": "string",
-                    "enum": ["workspace", "directory", "repo", "bazel"],
-                    "default": "workspace",
-                    "description": "Controls file discovery strategy. workspace: open files + includes (fast, interactive); directory: single directory non-recursive (monorepos); repo: all .rsl/.trlc files (needed for rename/references); bazel: Bazel TRLC targets (requires WORKSPACE/MODULE.bazel)."
+                    "enum": ["auto", "workspace", "directory", "repo", "bazel"],
+                    "default": "auto",
+                    "description": "Controls file discovery unless a local scope source is chosen. auto: offer Bazel when detected, otherwise use open files and schemas; workspace: open files and schemas; directory: current directory only; repo: all TRLC files in the workspace folder; bazel: Bazel target inputs."
                 },
                 "trlcServer.verify": {
                     "scope": "window",
@@ -143,12 +151,22 @@
                 },
                 "trlcServer.bazel.ruleClasses": {
                     "scope": "resource",
+                    "type": ["array", "null"],
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": null,
+                    "description": "Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner and shows a warning.",
+                    "deprecationMessage": "Remove this setting to discover eligible Bazel owners automatically."
+                },
+                "trlcServer.bazel.ignoredOwnerClasses": {
+                    "scope": "application",
                     "type": "array",
                     "items": {
                         "type": "string"
                     },
-                    "default": ["_trlc_specification", "_trlc_requirement", "_trlc_rst", "_score_requirements_rule", "feature_requirements", "component_requirements", "assumed_system_requirements", "fmea"],
-                    "description": "Bazel rule class names (internal/private rule names from trlc.bzl) to include in parseMode: bazel discovery. Customize for third-party TRLC macros."
+                    "default": [],
+                    "description": "Additional Bazel rule classes to exclude from automatic owner discovery."
                 },
                 "trlcServer.bazel.useSharedServer": {
                     "scope": "resource",

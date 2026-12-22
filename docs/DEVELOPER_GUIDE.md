@@ -68,6 +68,17 @@ bazel test //tests:all_tests
 bazel test //tests/e2e:vscode_smoke_e2e --test_output=errors
 ```
 
+The real Bazel owner fixture is opt-in locally (`manual`, `real-bazel` tags)
+and runs in CI as a separate Linux job (`real-bazel-test` in `ci.yml`).
+Run it explicitly on a machine with Bazel on `PATH` and registry access:
+
+```bash
+bazel test --noreuse_sandbox_directories --test_output=errors //tests:integration_test_real_bazel_owners
+```
+
+If your registry access needs a proxy, forward the relevant environment
+variables with `--test_env=HTTPS_PROXY --test_env=HTTP_PROXY --test_env=NO_PROXY`.
+
 `tests/integration/` spawns a real `python -m server --stdio` subprocess and
 drives it through actual LSP requests (pytest-lsp)
 
@@ -214,9 +225,10 @@ stale after an edit that *should* have changed them, check:
 - For DIRECTORY/BAZEL mode, was the file saved, or is it relying on the
   open-buffer content path (`_read_file()` in `scope_strategies.py`)?
 - For BAZEL mode, is `ls.bazel_cache` (a `BazelManagerCache`) serving a
-  stale `bazel query` result? The parse worker clears discovery before
-  resolving open files again on configuration, workspace folder, or Bazel
-  graph changes, and on **TRLC: Parse All**. Check the server log for the
+  stale `bazel query` result? BUILD changes, and creating or deleting a
+  `.trlc`/`.rsl` file, invalidate the affected package
+  and dependent closures. Configuration, workspace folder, module and
+  Starlark changes, and **TRLC: Parse All** refresh all discovery. Check the server log for the
   original query failure or partial-result warning. A timeout or Bazel exit
   status 32 retries only on a parse cycle after its backoff deadline.
 
@@ -231,8 +243,8 @@ stale after an edit that *should* have changed them, check:
 
 ### Debugging e2e failures
 
-`tests/e2e/prepare.ts` writes a `.vscode/settings.json` into the temporary
-workspace it builds, defaulting `trlcServer.logLevel` to `debug` — so every
+`tests/e2e/prepare.ts` writes a temporary `.code-workspace` with two fixture
+folders and `trlcServer.logLevel` set to `debug` — so every
 e2e run already captures maximum server verbosity in `pygls-<pid>.log`
 without any extra flag. On failure, `tests/e2e/runTest.ts`'s catch block
 finds that log file (the most recently modified `pygls-*.log` in the OS
@@ -240,6 +252,14 @@ temp dir — there's only one VSCode window, and therefore one server
 process, alive during this run) and prints its tail before exiting, so the
 CI log for a failed e2e run includes the server's own diagnostic detail,
 not just the mocha assertion message.
+
+VS Code deliberately uses in-memory workspace storage when launched with
+`--extensionTestsPath`. Sharing a user-data directory between two test
+processes does not preserve `workspaceState`. The smoke suite therefore
+checks scope-source selection, folder isolation, and reset in one host.
+Verify reload persistence manually in a normal Extension Development Host:
+choose a source, run **Developer: Reload Window**, inspect its scope, then
+reset to automatic. Do not seed test state to simulate persistence.
 
 Known limitation: the **"[pygls] TrlcLanguageServer"** output channel
 itself (client-side log lines + LSP wire trace) lives inside the separate

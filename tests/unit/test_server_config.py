@@ -48,17 +48,12 @@ class TestParseMode:
         # Given/When/Then: BAZEL's string value is "bazel"
         assert ParseMode.BAZEL.value == "bazel"
 
-    def test_four_members(self):
-        # Given/When/Then: exactly four parse modes are defined
-        assert len(ParseMode) == 4
-
 
 class TestServerConfigDefaults:
     def test_parse_mode_default(self):
         # Given/When: a default-constructed ServerConfig
         cfg = ServerConfig()
-        # Then: its parse_mode is WORKSPACE
-        assert cfg.parse_mode is ParseMode.WORKSPACE
+        assert cfg.parse_mode is ParseMode.AUTO
 
     def test_verify_mode_default(self):
         # Given/When: a default-constructed ServerConfig
@@ -100,7 +95,7 @@ class TestServerConfigFromDictParseMode:
         # Given/When: from_dict is called with an empty dict
         cfg = ServerConfig.from_dict({})
         # Then: all fields fall back to their defaults
-        assert cfg.parse_mode is ParseMode.WORKSPACE
+        assert cfg.parse_mode is ParseMode.AUTO
         assert cfg.verify_mode is True
         assert cfg.exclude_patterns == ()
 
@@ -142,11 +137,10 @@ class TestServerConfigFromDictParseMode:
             is ParseMode.REPO
         )
 
-    def test_parsemode_unknown_falls_back_to_workspace(self):
-        # Given/When/Then: an unrecognized value falls back to WORKSPACE
+    def test_parsemode_unknown_falls_back_to_auto(self):
         assert (
             ServerConfig.from_dict({"parseMode": "nonsense"}).parse_mode
-            is ParseMode.WORKSPACE
+            is ParseMode.AUTO
         )
 
     # ------------------------------------------------------------------ #
@@ -256,12 +250,19 @@ class TestServerConfigFromDictFields:
         assert cfg.bazel_executable == "/usr/bin/bazel"
 
     def test_bazel_rule_classes_default(self):
-        # Given/When: from_dict is called with no bazel config
-        cfg = ServerConfig.from_dict({})
-        # Then: the default rule classes are present
-        assert "_trlc_specification" in cfg.bazel_rule_classes
-        assert "feature_requirements" in cfg.bazel_rule_classes
-        assert "_score_requirements_rule" in cfg.bazel_rule_classes
+        assert ServerConfig.from_dict({}).bazel_rule_classes is None
+        assert (
+            ServerConfig.from_dict(
+                {"bazel": {"ruleClasses": None}}
+            ).bazel_rule_classes
+            is None
+        )
+        assert (
+            ServerConfig.from_dict(
+                {"bazel": {"ruleClasses": []}}
+            ).bazel_rule_classes
+            == ()
+        )
 
     def test_bazel_rule_classes_custom(self):
         # Given/When: from_dict is called with custom rule classes
@@ -370,7 +371,7 @@ class TestServerConfigReplace:
         # When: dataclasses.replace creates a modified copy
         modified = dataclasses.replace(original, parse_mode=ParseMode.REPO)
         # Then: the original is untouched, only the copy reflects the change
-        assert original.parse_mode is ParseMode.WORKSPACE
+        assert original.parse_mode is ParseMode.AUTO
         assert modified.parse_mode is ParseMode.REPO
 
     def test_replace_verify_mode(self):

@@ -42,10 +42,7 @@ surface free of anything a shell could reinterpret.
 import sys
 from pathlib import Path
 
-# Canned `bazel query 'kind(...)' --output=xml` result (used by
-# find_trlc_targets() for the workspace-wide target listing / file->target
-# reverse mapping): one requirement target whose source is example.trlc,
-# depending on a specification target whose source is types.rsl.
+# Same-package reverse dependencies of example.trlc.
 _QUERY_XML = """<?xml version="1.0"?>
 <query_result>
   <rule class="feature_requirements" name="//pkg:feature_requirements">
@@ -54,11 +51,6 @@ _QUERY_XML = """<?xml version="1.0"?>
     </list>
     <list name="deps">
       <label value="//pkg:base_spec"/>
-    </list>
-  </rule>
-  <rule class="_trlc_specification" name="//pkg:base_spec">
-    <list name="srcs">
-      <label value="//pkg:types.rsl"/>
     </list>
   </rule>
 </query_result>
@@ -82,28 +74,74 @@ _DEPS_XML = """<?xml version="1.0"?>
 #: whose presence in the queried workspace root makes every query fail,
 #: simulating a broken Bazel setup.
 FAIL_MARKER_NAME = ".fake_bazel_fail"
+QUERY_MARKER_NAME = ".fake_bazel_queried"
+SECOND_OWNER = "//pkg:other_requirements"
 
 
 def main() -> int:
     """Serve one canned query response, or fail if FAIL_MARKER_NAME is present."""
     cwd = Path.cwd()
+    (cwd / QUERY_MARKER_NAME).touch()
     if (cwd / FAIL_MARKER_NAME).exists():
         sys.stderr.write(
             "ERROR: no such package 'pkg': BUILD file not found\n"
         )
         return 1
 
-    query = next((a for a in sys.argv if "kind(" in a or "deps(" in a), "")
-    if "deps(" in query:
-        pkg = cwd / "pkg"
+    query = sys.argv[sys.argv.index("query") + 1]
+    pkg = cwd / "pkg"
+    graph = (pkg / "BUILD.bazel").read_text(encoding="utf-8")
+    second = graph == "two owners"
+    if query == 'deps("//pkg:feature_requirements")':
         sys.stdout.write(
             _DEPS_XML.format(
                 example_trlc=str(pkg / "example.trlc"),
                 types_rsl=str(pkg / "types.rsl"),
             )
         )
+    elif query == 'same_pkg_direct_rdeps("//pkg:example.trlc")':
+        sys.stdout.write(
+            _QUERY_XML.replace(
+                "</query_result>",
+                (
+                    f'<rule class="_wrapped" name="{SECOND_OWNER}">'
+                    '<string name="generator_function" value="requirements"/>'
+                    '<list name="srcs"><label value="//pkg:example.trlc"/>'
+                    '<label value="//pkg:extra.trlc"/></list>'
+                    "</rule></query_result>"
+                ),
+            )
+            if second
+            else _QUERY_XML
+        )
+    elif query == 'same_pkg_direct_rdeps("//pkg:extra.trlc")' and second:
+        sys.stdout.write(
+            f'<query><rule class="_wrapped" name="{SECOND_OWNER}">'
+            '<list name="srcs"><label value="//pkg:example.trlc"/>'
+            '<label value="//pkg:extra.trlc"/></list></rule></query>'
+        )
+    elif query == f'deps("{SECOND_OWNER}")':
+        if not second and graph != "detached owner":
+            sys.stdout.write("<query/>")
+            sys.stderr.write(
+                f"ERROR: Skipping '{SECOND_OWNER}': no such target\n"
+            )
+            return 3
+        sys.stdout.write(
+            _DEPS_XML.format(
+                example_trlc=str(pkg / "example.trlc"),
+                types_rsl=str(pkg / "types.rsl"),
+            )
+            .replace("//pkg:feature_requirements", SECOND_OWNER)
+            .replace(
+                "</query_result>",
+                f'<source-file name="//pkg:extra.trlc" location="{pkg / "extra.trlc"}:1:1"/>'
+                "</query_result>",
+            )
+        )
     else:
-        sys.stdout.write(_QUERY_XML)
+        sys.stderr.write(f"Unexpected query: {query}\n")
+        return 1
     return 0
 
 

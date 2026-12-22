@@ -23,7 +23,8 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-from .server_config import ParseMode
+from .bazel_owners import OwnerPosition
+from .server_config import ParseMode, ScopeSourceOrigin
 from .source_manager import Vscode_Source_Manager
 
 
@@ -50,6 +51,10 @@ class ParseResult:
     than configured (BAZEL mode only — see
     :meth:`~server.scope_strategies.ScopeStrategy.discover`'s return
     value). ``None`` when the configured strategy ran normally."""
+
+    bazel_owners: dict[str, OwnerPosition] = field(default_factory=dict)
+    parse_mode: ParseMode | None = None
+    scope_source_origin: ScopeSourceOrigin | None = None
 
 
 @dataclass

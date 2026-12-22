@@ -388,38 +388,46 @@ class BazelScopeStrategy:
         except OSError:
             pass
 
-    @staticmethod
-    def _target_label_from_scope_id(scope_id: str) -> Optional[str]:
+    #: Separates a scope's target label from its Bazel root. Bazel labels
+    #: never contain spaces, so the first occurrence always ends the label.
+    ROOT_SEPARATOR = " @ "
+
+    @classmethod
+    def scope_segment(cls, label: str, root: Optional[str]) -> str:
+        """Encode an owning target and, if known, its Bazel root."""
+        return f"{label}{cls.ROOT_SEPARATOR}{root}" if root else label
+
+    @classmethod
+    def target_label_from_scope_id(cls, scope_id: str) -> Optional[str]:
         """Recover the Bazel target label this scope was resolved to, if any.
 
-        A BAZEL scope_id's segment is either a target label (set by
-        :meth:`scope_id` when the file resolves to an owning target) or a
-        plain directory path (its own fallback for a file not owned by any
-        target). Target labels are the only segment shape that starts with
-        ``//`` — that's the sole distinguishing signal available here.
+        An owning target's segment starts with the label, followed by the
+        resolved root. The directory fallback uses a plain path instead.
         """
         _folder_uri, segment = decode_scope_id(scope_id)
         if segment and segment.startswith("//"):
-            return segment
+            return segment.partition(cls.ROOT_SEPARATOR)[0]
         return None
 
     @staticmethod
-    def _report_warning(
-        ls: "TrlcLanguageServer", scope_id: str, reason: Optional[str]
+    def report_warning(
+        ls: "TrlcLanguageServer",
+        scope_id: str,
+        reason: Optional[str],
+        severity: MessageType = MessageType.Warning,
     ) -> None:
+        """Report only changes to the warning associated with the scope."""
         if ls.bazel_cache.update_scope_warning(scope_id, reason) and reason:
             LOGGER.warning("Bazel scope %s: %s", scope_id, reason)
             ls.window_show_message(
-                ShowMessageParams(
-                    type=MessageType.Warning, message=f"TRLC: {reason}"
-                )
+                ShowMessageParams(type=severity, message=f"TRLC: {reason}")
             )
 
     @classmethod
     def _warn_and_skip(
         cls, ls: "TrlcLanguageServer", scope_id: str, reason: str
     ) -> NoReturn:
-        cls._report_warning(
+        cls.report_warning(
             ls, scope_id, f"{reason}; this scope will not be parsed."
         )
         raise BazelUnavailable(reason)
@@ -430,34 +438,24 @@ class BazelScopeStrategy:
         ls: "TrlcLanguageServer",
         scope_id: str,
     ) -> list[str]:
-        warning = manager.discovery_warning
-        target_label = self._target_label_from_scope_id(scope_id)
+        target_label = self.target_label_from_scope_id(scope_id)
         if not target_label:
-            reason = (
-                "File is not part of any Bazel TRLC target; add it to a "
-                "target's srcs (directly or transitively), or switch "
-                "parseMode for this folder"
-                if manager.targets
-                else "No TRLC targets found in Bazel query"
+            self._warn_and_skip(
+                ls, scope_id, "File is not part of any Bazel TRLC target"
             )
-            self._warn_and_skip(ls, scope_id, warning or reason)
 
         try:
             closure = manager.files_for_target(target_label)
         except BazelUnavailable as error:
-            self._report_warning(
-                ls, scope_id, f"{error}; skipping this parse."
-            )
+            self.report_warning(ls, scope_id, f"{error}; skipping this parse.")
             raise
-        warnings = dict.fromkeys(filter(None, (warning, closure.warning)))
-        warning = "\n".join(warnings) or None
         if not closure.files:
             self._warn_and_skip(
                 ls,
                 scope_id,
-                warning or f"No files found for Bazel target {target_label}",
+                closure.warning
+                or f"No files found for Bazel target {target_label}",
             )
-        self._report_warning(ls, scope_id, warning)
         return closure.files
 
     # Matches ScopeStrategy's Protocol signature.
@@ -471,9 +469,6 @@ class BazelScopeStrategy:
         scope_id: str = "",
     ) -> Optional[str]:
         """Register target sources, or fall back for a non-Bazel folder."""
-        # Progress spans this whole block since either the manager build
-        # (kind() query) or files_for_target (deps() query) below can
-        # be the slow one, depending on what's already cached.
         with report_bazel_query_progress(ls):
             try:
                 folder_uri, _ = decode_scope_id(scope_id)
@@ -484,7 +479,7 @@ class BazelScopeStrategy:
                     ls, folder_path, config, workspace_folder
                 )
             except BazelWorkspaceNotFoundError:
-                self._report_warning(ls, scope_id, None)
+                self.report_warning(ls, scope_id, None)
                 DirectoryScopeStrategy().discover(
                     vsm, folder_path, config, ls, scope_id
                 )
@@ -495,10 +490,19 @@ class BazelScopeStrategy:
 
             files = self._target_files(manager, ls, scope_id)
 
+        self.register_closure(vsm, ls, files)
+        return None
+
+    def register_closure(
+        self,
+        vsm: Vscode_Source_Manager,
+        ls: "TrlcLanguageServer",
+        files: list[str],
+    ) -> None:
+        """Register the source files from a resolved closure."""
         open_by_path = _open_buffers_by_path(ls)
         for src_path in files:
             self._register_source(src_path, vsm, open_by_path)
-        return None
 
     def scope_id(
         self,
@@ -507,16 +511,10 @@ class BazelScopeStrategy:
         _config: ServerConfig,
         resolve_bazel_target: Callable[[], Optional[str]],
     ) -> Optional[str]:
-        """One scope per owning Bazel target; degrades to a directory-scoped
-        id both when *uri* just isn't owned by any target, and when this
-        folder isn't a Bazel workspace at all
-        (:class:`~server.bazel.BazelWorkspaceNotFoundError` — a mixed
-        workspace can have plain, non-Bazel folders alongside Bazel ones).
-        Falls back to no scope at all (``None``) only when Bazel itself is
-        genuinely unavailable (workspace found, but broken) — the caller
-        (did_open) already treats a ``None`` scope_id as "not part of any
-        active scope", same as a uri outside every workspace folder, so the
-        file gets no context until Bazel is fixed and reparsed."""
+        """Select a Bazel scope, or a directory scope outside Bazel roots.
+
+        A file in a Bazel workspace stays unbound if no usable owner exists.
+        """
         try:
             target_label = resolve_bazel_target()
         except BazelWorkspaceNotFoundError:
@@ -529,18 +527,12 @@ class BazelScopeStrategy:
         return encode_scope_id(folder_uri, directory)
 
     def scope_root(self, _scope_id: str, sample_uri: str) -> str:
-        """*sample_uri*'s directory, not *scope_id*'s own segment — a BAZEL
-        scope_id's segment is a Bazel target label (see :meth:`scope_id`),
-        not a filesystem path. ``discover()`` needs a real directory:
-        ``BazelClient.find_bazel_workspace`` walks up from it to locate the
-        workspace root (re-querying every target itself rather than
-        trusting the scope's own label), and the directory-mode fallback
-        path lists it directly if the query fails. The directory of the
-        file that triggered this scope's discovery satisfies both."""
+        """Return the directory used by the non-Bazel fallback."""
         return os.path.dirname(path_from_uri(sample_uri))
 
 
 _STRATEGIES: Dict[ParseMode, ScopeStrategy] = {
+    ParseMode.AUTO: WorkspaceScopeStrategy(),
     ParseMode.WORKSPACE: WorkspaceScopeStrategy(),
     ParseMode.DIRECTORY: DirectoryScopeStrategy(),
     ParseMode.REPO: RepoScopeStrategy(),

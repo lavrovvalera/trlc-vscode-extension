@@ -23,7 +23,7 @@ import * as fs from "fs";
 import * as path from "path";
 import Mocha = require("mocha");
 
-function findE2eFiles(dir: string): string[] {
+function findE2eFiles(dir: string, suffix: string): string[] {
     // Not fs.globSync: this runs inside the extension host, which is
     // VSCode's own bundled (older) Node runtime, not the toolchain Node
     // that compiled this file - no fs.globSync there.
@@ -31,8 +31,8 @@ function findE2eFiles(dir: string): string[] {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const entryPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-            found.push(...findE2eFiles(entryPath));
-        } else if (entry.name.endsWith(".e2e.js")) {
+            found.push(...findE2eFiles(entryPath, suffix));
+        } else if (entry.name.endsWith(suffix)) {
             found.push(entryPath);
         }
     }
@@ -44,7 +44,7 @@ export function run(): Promise<void> {
     const mocha = new Mocha({ ui: "tdd", timeout: 30000 });
     const testsRoot = __dirname;
 
-    for (const file of findE2eFiles(testsRoot).sort()) {
+    for (const file of findE2eFiles(testsRoot, ".e2e.js").sort()) {
         mocha.addFile(file);
     }
 

@@ -40,8 +40,6 @@ from server.bazel import (
     BazelClient,
     BazelManagerCache,
     BazelQueryError,
-    BazelQueryResult,
-    BazelTargetManager,
     _parse_xml_targets,
     build_target_manager,
 )
@@ -286,6 +284,37 @@ class TestRunBazel:
         assert "ERROR: a package failed to load" in query.warning
         assert "INFO: loading" not in query.warning
 
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "ERROR: Skipping '//pkg:new.trlc': no such target "
+            "'//pkg:new.trlc': target 'new.trlc' not declared\n",
+            "ERROR: Skipping '@@//pkg:new.trlc': no such target\n"
+            "ERROR: no such target '@@//pkg:new.trlc': not declared\n",
+        ],
+        ids=["bazel-8-wording", "canonical-label-two-lines"],
+    )
+    def test_undeclared_source_is_no_owner_not_a_partial_result(
+        self, tmp_path, stderr
+    ):
+        client = self._client(tmp_path)
+        result = MagicMock(returncode=3, stdout="<query/>", stderr=stderr)
+        with patch("server.bazel.subprocess.run", return_value=result):
+            assert client.direct_owners("//pkg:new.trlc") == ([], None)
+
+    def test_unrelated_error_keeps_the_partial_owner_result(self, tmp_path):
+        client = self._client(tmp_path)
+        result = MagicMock(
+            returncode=3,
+            stdout="<query/>",
+            stderr="ERROR: Skipping '//pkg:new.trlc': no such target\n"
+            "ERROR: package '//other' failed to load\n",
+        )
+        with patch("server.bazel.subprocess.run", return_value=result):
+            owners, warning = client.direct_owners("//pkg:new.trlc")
+        assert not owners
+        assert "//other" in warning
+
 
 # pylint: disable-next=too-few-public-methods  # single test for build_target_manager's config wiring
 class TestBuildContextManager:
@@ -296,51 +325,9 @@ class TestBuildContextManager:
         # Given: a config with a custom query timeout
         config = ServerConfig(bazel_query_timeout_seconds=42)
         # When: a context manager is built for it
-        with patch.object(BazelTargetManager, "build_targets"):
-            manager = build_target_manager(str(tmp_path), config)
+        manager = build_target_manager(str(tmp_path), config)
         # Then: the underlying BazelClient uses that timeout
         assert manager.bazel_client.query_timeout_seconds == 42
-
-
-class TestFindTrlcTargetsCache:
-    """`BazelClient.find_trlc_targets` / `clear_cache` — caching behaviour."""
-
-    def test_caches_targets_after_first_query(self, tmp_path):
-        """A second call is served from cache, not a repeat `bazel query`."""
-        # Given: a client with no cached targets yet
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(_SAMPLE_XML),
-        ) as mock_query:
-            # When: find_trlc_targets is called twice
-            first = client.find_trlc_targets()
-            second = client.find_trlc_targets()
-
-        # Then: both calls return the same targets, and only one real query ran
-        assert len(first) == 1
-        assert first == second
-        mock_query.assert_called_once()
-
-    def test_clear_cache_forces_requery(self, tmp_path):
-        """`clear_cache` makes the next call issue a fresh `bazel query`."""
-        # Given: a client whose targets have already been queried once
-        client = BazelClient(
-            workspace_root=str(tmp_path), rule_classes=["_trlc_requirement"]
-        )
-        with patch(
-            "server.bazel.BazelClient._run_bazel_query_xml",
-            return_value=BazelQueryResult(_SAMPLE_XML),
-        ) as mock_query:
-            client.find_trlc_targets()
-            # When: the cache is cleared and targets are queried again
-            client.clear_cache()
-            client.find_trlc_targets()
-
-        # Then: a second real query ran
-        assert mock_query.call_count == 2
 
 
 class TestBazelManagerCache:
