@@ -726,12 +726,15 @@ class BazelTargetManager:
             )
         )
 
-    def invalidate_source(self, source_path: str) -> None:
+    def invalidate_source(self, source_path: str) -> bool:
         """Invalidate the package of a created or deleted source file, whose
-        glob-based owners may now list a different set of files."""
+        glob-based owners may now list a different set of files. Returns
+        whether the file is inside one of this root's packages."""
         directory = self.bazel_client.package_directory(source_path)
-        if directory is not None:
-            self.invalidate(os.path.join(directory, "BUILD"))
+        if directory is None:
+            return False
+        self.invalidate(os.path.join(directory, "BUILD"))
+        return True
 
 
 def build_target_manager(
@@ -954,16 +957,25 @@ class BazelManagerCache:
         """Invalidate package data in each configuration of its root."""
         self._invalidate_ready(lambda manager: manager.invalidate(path))
 
-    def invalidate_source(self, path: str) -> None:
-        """Invalidate the package containing a created or deleted source."""
-        self._invalidate_ready(lambda manager: manager.invalidate_source(path))
+    def invalidate_source(self, path: str) -> bool:
+        """Invalidate the package containing a created or deleted source.
+
+        Returns whether any cached Bazel discovery covered it, so callers
+        outside Bazel mode can skip rebinding every open file.
+        """
+        return any(
+            self._invalidate_ready(
+                lambda manager: manager.invalidate_source(path)
+            )
+        )
 
     def _invalidate_ready(
-        self, invalidate: Callable[[BazelTargetManager], None]
-    ) -> None:
+        self, invalidate: Callable[[BazelTargetManager], Optional[bool]]
+    ) -> List[Optional[bool]]:
         with self._lock:
-            for entry in self._entries.values():
-                if entry.ready.is_set() and isinstance(
-                    entry.manager, BazelTargetManager
-                ):
-                    invalidate(entry.manager)
+            return [
+                invalidate(entry.manager)
+                for entry in self._entries.values()
+                if entry.ready.is_set()
+                and isinstance(entry.manager, BazelTargetManager)
+            ]

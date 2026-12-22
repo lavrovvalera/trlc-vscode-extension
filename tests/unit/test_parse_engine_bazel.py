@@ -98,3 +98,23 @@ class TestBazelClosureReuse:
         register, discover, _ = self._build(engine, ls_stub, "//pkg:other")
         register.assert_not_called()
         discover.assert_called_once()
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_source_change_rebinds_only_when_bazel_discovery_covers_it(
+    engine, ls_stub, covered
+):
+    """Creating or deleting a source outside any cached Bazel discovery
+    (e.g. in a non-Bazel folder) must not force a rebind of every file."""
+    ls_stub.bazel_cache.invalidate_source.return_value = covered
+    ls_stub.fh.snapshot.return_value = {}
+    engine.queue_event("bazel_source", "file:///ws/pkg/new.trlc")
+    with (
+        patch.object(engine, "_bind_open_files") as bind,
+        patch.object(engine, "validate"),
+    ):
+        engine._drain_and_validate()
+    ls_stub.bazel_cache.invalidate_source.assert_called_once_with(
+        "/ws/pkg/new.trlc"
+    )
+    assert bind.called is covered
