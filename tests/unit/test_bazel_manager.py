@@ -371,47 +371,57 @@ class TestParseXmlSourceFiles:
     root (an external Bzlmod repo's checkout) that `label_to_abs_path`'s
     traversal guard would have rejected."""
 
-    def test_extracts_trlc_and_rsl_paths(self):
-        xml = """<?xml version="1.0"?>
+    def test_extracts_trlc_and_rsl_paths(self, tmp_path):
+        trlc = tmp_path / "pkg" / "a.trlc"
+        rsl = tmp_path / "pkg" / "a.rsl"
+        xml = f"""<?xml version="1.0"?>
 <query_result>
-  <source-file name="//pkg:a.trlc" location="/ws/pkg/a.trlc:1:1"/>
-  <source-file name="//pkg:a.rsl" location="/ws/pkg/a.rsl:1:1"/>
+  <rule name="//pkg:a"/>
+  <source-file name="//pkg:a.trlc" location="{trlc}:1:1"/>
+  <source-file name="//pkg:a.rsl" location="{rsl}:1:1"/>
 </query_result>
 """
         assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
-            "/ws/pkg/a.trlc",
-            "/ws/pkg/a.rsl",
+            str(trlc),
+            str(rsl),
         ]
 
-    def test_filters_out_non_trlc_files(self):
+    def test_filters_out_non_trlc_files(self, tmp_path):
         """A target's transitive deps() closure also includes build-tool
         files (.py, .yaml, bootstrap templates, ...) — confirmed live
         against a real repo; only .trlc/.rsl are parse-relevant."""
-        xml = """<?xml version="1.0"?>
+        trlc = tmp_path / "pkg" / "a.trlc"
+        renderer = tmp_path / "tool" / "renderer.py"
+        config = tmp_path / "cfg" / "x.yaml"
+        xml = f"""<?xml version="1.0"?>
 <query_result>
-  <source-file name="//pkg:a.trlc" location="/ws/pkg/a.trlc:1:1"/>
-  <source-file name="//tool:renderer.py" location="/ws/tool/renderer.py:1:1"/>
-  <source-file name="//cfg:x.yaml" location="/ws/cfg/x.yaml:1:1"/>
+  <rule name="//pkg:a"/>
+  <source-file name="//pkg:a.trlc" location="{trlc}:1:1"/>
+  <source-file name="//tool:renderer.py" location="{renderer}:1:1"/>
+  <source-file name="//cfg:x.yaml" location="{config}:1:1"/>
 </query_result>
 """
         assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
-            "/ws/pkg/a.trlc"
+            str(trlc)
         ]
 
-    def test_resolves_a_cross_repo_location_outside_the_workspace_root(self):
+    def test_resolves_a_cross_repo_location_outside_the_workspace_root(
+        self, tmp_path
+    ):
         """Bazel's own `location` for an external-repo file lands under its
         real checkout (e.g. `.../external/<repo>+/...`), nowhere near the
         main repo's workspace_root — unlike `label_to_abs_path`, this
         extraction has no traversal guard rejecting it, since Bazel already
         resolved the real path itself."""
-        xml = """<?xml version="1.0"?>
+        schema = tmp_path / "cache" / "external" / "schema+" / "model.rsl"
+        xml = f"""<?xml version="1.0"?>
 <query_result>
-  <source-file name="@score_tooling//cfg:model.rsl"
-                location="/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl:1:1"/>
+  <rule name="//pkg:a"/>
+  <source-file name="@schema//:model.rsl" location="{schema}:1:1"/>
 </query_result>
 """
         assert _parse_xml_closure(BazelQueryResult(xml), "//pkg:a").files == [
-            "/home/user/.cache/bazel/.../external/score_tooling+/cfg/model.rsl"
+            str(schema)
         ]
 
     def test_active_target_without_trlc_sources_is_not_missing(self):
@@ -444,79 +454,76 @@ class TestGetFilesForContextClosure:
     `_contexts`/`absolute_srcs` lookup that couldn't see cross-repo labels.
     """
 
-    _DEPS_XML = """<?xml version="1.0"?>
+    @pytest.fixture
+    def deps_query(self, tmp_path):
+        source = tmp_path / "ws" / "pkg" / "a.trlc"
+        schema = tmp_path / "cache" / "external" / "schema+" / "model.rsl"
+
+        def result(query):
+            label = query.removeprefix('deps("').removesuffix('")')
+            return BazelQueryResult(f"""<?xml version="1.0"?>
 <query_result>
-  <source-file name="//pkg:a.trlc" location="/ws/pkg/a.trlc:1:1"/>
-  <source-file name="@score_tooling//cfg:model.rsl"
-                location="/cache/external/score_tooling+/cfg/model.rsl:1:1"/>
+  <rule name="{label}"/>
+  <source-file name="//pkg:a.trlc" location="{source}:1:1"/>
+  <source-file name="@schema//:model.rsl" location="{schema}:1:1"/>
 </query_result>
-"""
+""")
+
+        with patch.object(
+            BazelClient, "_run_bazel_query_xml", side_effect=result
+        ) as query:
+            yield query, [str(source), str(schema)]
 
     def _manager(self, tmp_path):
-        client = BazelClient(workspace_root=str(tmp_path))
-        return BazelTargetManager(client, str(tmp_path))
+        workspace = tmp_path / "ws"
+        client = BazelClient(workspace_root=str(workspace))
+        return BazelTargetManager(client, str(workspace))
 
-    def test_resolves_via_a_deps_query_not_the_kind_query(self, tmp_path):
+    def test_resolves_via_a_deps_query_not_the_kind_query(
+        self, tmp_path, deps_query
+    ):
         """Confirms files_for_target actually issues `deps("<label>")`
         — not the blanket `kind(pattern, //...)` build_targets() uses —
         which is what lets it cross repository boundaries."""
+        query, expected_files = deps_query
         manager = self._manager(tmp_path)
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            return_value=BazelQueryResult(self._DEPS_XML),
-        ) as mock_query:
-            files = manager.files_for_target(
-                "//pkg:feature_requirements"
-            ).files
+        files = manager.files_for_target("//pkg:requirements").files
+        query.assert_called_once_with('deps("//pkg:requirements")')
+        assert files == expected_files
 
-        mock_query.assert_called_once_with(
-            'deps("//pkg:feature_requirements")'
-        )
-        assert files == [
-            "/ws/pkg/a.trlc",
-            "/cache/external/score_tooling+/cfg/model.rsl",
-        ]
-
-    def test_memoizes_per_label_across_repeated_calls(self, tmp_path):
+    def test_memoizes_per_label_across_repeated_calls(
+        self, tmp_path, deps_query
+    ):
         """A second call for the same label must not re-spawn `bazel
         query` — closure resolution is one subprocess per label, not per
         parse cycle."""
+        query, _ = deps_query
         manager = self._manager(tmp_path)
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            return_value=BazelQueryResult(self._DEPS_XML),
-        ) as mock_query:
-            manager.files_for_target("//pkg:feature_requirements")
-            manager.files_for_target("//pkg:feature_requirements")
+        manager.files_for_target("//pkg:requirements")
+        manager.files_for_target("//pkg:requirements")
+        query.assert_called_once()
 
-        mock_query.assert_called_once()
-
-    def test_different_labels_are_resolved_independently(self, tmp_path):
+    def test_different_labels_are_resolved_independently(
+        self, tmp_path, deps_query
+    ):
+        query, _ = deps_query
         manager = self._manager(tmp_path)
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            return_value=BazelQueryResult(self._DEPS_XML),
-        ) as mock_query:
-            manager.files_for_target("//pkg:a")
-            manager.files_for_target("//pkg:b")
+        manager.files_for_target("//pkg:a")
+        manager.files_for_target("//pkg:b")
+        assert [call.args[0] for call in query.call_args_list] == [
+            'deps("//pkg:a")',
+            'deps("//pkg:b")',
+        ]
 
-        assert mock_query.call_count == 2
-
-    def test_invalidate_clears_the_memoized_closure_cache(self, tmp_path):
+    def test_invalidate_clears_the_memoized_closure_cache(
+        self, tmp_path, deps_query
+    ):
+        query, _ = deps_query
         manager = self._manager(tmp_path)
-        with patch.object(
-            BazelClient,
-            "_run_bazel_query_xml",
-            return_value=BazelQueryResult(self._DEPS_XML),
-        ) as mock_query:
-            manager.files_for_target("//pkg:feature_requirements")
-            manager.invalidate()
-            manager.files_for_target("//pkg:feature_requirements")
-
-        assert mock_query.call_count == 2
+        manager.files_for_target("//pkg:requirements")
+        manager.invalidate()
+        manager.files_for_target("//pkg:requirements")
+        assert query.call_count == 2
 
     @pytest.mark.parametrize(
         "error", [None, "ERROR: Skipping '//pkg:nothing': no such target"]

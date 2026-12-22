@@ -40,4 +40,9 @@ jobs:
           disk-cache: true
           repository-cache: true
       - name: Test
-        run: bazel test --@rules_python//python/config_settings:python_version=${{ matrix.python-version }} //tests:all_tests --test_output=errors
+        # Windows runfiles setup and cleanup count toward Bazel's timeout.
+        run: >-
+          bazel test --noreuse_sandbox_directories
+          ${{ runner.os == 'Windows' && '--test_timeout=120,300,900,3600' || '' }}
+          --@rules_python//python/config_settings:python_version=${{ matrix.python-version }}
+          //tests:all_tests --test_output=errors
