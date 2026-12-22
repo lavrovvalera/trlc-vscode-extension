@@ -68,7 +68,8 @@ bazel test //tests:all_tests
 bazel test //tests/e2e:vscode_smoke_e2e --test_output=errors
 ```
 
-The real Bazel owner fixture is opt-in (`manual`, `real-bazel` tags).
+The real Bazel owner fixture is opt-in locally (`manual`, `real-bazel` tags)
+and runs in CI as a separate Linux job (`real-bazel-test` in `ci.yml`).
 Run it explicitly on a machine with Bazel on `PATH` and registry access:
 
 ```bash
