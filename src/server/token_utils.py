@@ -353,6 +353,17 @@ def open_source_has_changed(
     return doc is not None and doc.source != location.lexer.content
 
 
+def record_schema_has_changed(
+    workspace: "WorkspaceProtocol", record_type: trlc.ast.Record_Type | None
+) -> bool:
+    """Check the record's type and inherited schema against open buffers."""
+    while record_type is not None:
+        if open_source_has_changed(workspace, record_type.location):
+            return True
+        record_type = record_type.parent
+    return False
+
+
 def _resolve_tokens(ls, uri: str, parsed) -> Optional[ResolvedTokens]:
     if (
         parsed is not None

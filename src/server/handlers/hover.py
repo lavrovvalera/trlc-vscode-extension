@@ -36,6 +36,7 @@ from ..server_protocol import ServerProtocol
 from ..token_utils import (
     get_location,
     open_source_has_changed,
+    record_schema_has_changed,
     resolve_identifier_at_position,
     resolve_unresolved_record_reference,
 )
@@ -45,7 +46,7 @@ _MAX_FIELD_COUNT = 12
 _MAX_ARRAY_ITEMS = 5
 _MAX_FIELD_VALUE_LENGTH = 200
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_!\[\]~])")
-_MARKDOWN_BLOCK_START = re.compile(r"^(#{1,6}|[-+=]|\d+([.)]))")
+_MARKDOWN_BLOCK_START = re.compile(r"^(\d*)([#\-+=.)])")
 
 
 def _type_label(declared_type: trlc.ast.Type) -> str:
@@ -80,16 +81,7 @@ def _escape_markdown(text: str) -> str:
     lines = []
     for line in text.splitlines():
         line = _MARKDOWN_SPECIAL.sub(r"\\\1", line.lstrip())
-        lines.append(
-            _MARKDOWN_BLOCK_START.sub(
-                lambda match: (
-                    match[1][:-1] + "\\" + match[2]
-                    if match[2]
-                    else "\\" + match[1]
-                ),
-                line,
-            )
-        )
+        lines.append(_MARKDOWN_BLOCK_START.sub(r"\1\\\2", line))
     return "\n".join(lines)
 
 
@@ -198,9 +190,9 @@ def _record_object_contents(
         if markdown:
             lines.extend(["| Field | Value |", "| --- | --- |"])
         for name, value in fields[:_MAX_FIELD_COUNT]:
-            field_value = " ".join(_field_value_text(value).split())
+            field_value = " ".join(_field_value_text(value).split()) or '""'
             if markdown:
-                cell = _inline_code(field_value or '""').replace("|", r"\|")
+                cell = _inline_code(field_value).replace("|", r"\|")
                 lines.append(f"| {_inline_code(name)} | {cell} |")
             else:
                 lines.append(f"- {name}: {field_value}")
@@ -286,7 +278,9 @@ def register(server: "ServerProtocol") -> None:
             )
 
         if isinstance(ast_obj, trlc.ast.Record_Object):
-            if open_source_has_changed(ls.workspace, ast_obj.location):
+            if open_source_has_changed(
+                ls.workspace, ast_obj.location
+            ) or record_schema_has_changed(ls.workspace, ast_obj.n_typ):
                 return None
             config = ls.get_config_for_uri(params.text_document.uri)
             contents = _record_object_contents(

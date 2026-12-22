@@ -186,7 +186,10 @@ class ServerProtocol(
     bazel_cache: BazelManagerCache
     bazel_discovery: dict[str, OwnerDiscovery]
     bazel_selections: dict[str, str]
-    client_capabilities: ClientCapabilities
     workspace: WorkspaceProtocol
     work_done_progress: Any  # pygls WorkDoneProgressManager
     CONFIGURATION_SECTION: str
+
+    @property
+    def client_capabilities(self) -> ClientCapabilities:
+        """Capabilities supplied during LSP initialization."""

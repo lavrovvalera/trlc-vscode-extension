@@ -479,7 +479,25 @@ class TestHoverOnRecordObject:
 
         assert hover_fn(ls, _hover_params(uri, line=9, col=col)) is None
 
-    def test_description_markdown_is_escaped(self, req_ls):
+    def test_hover_waits_for_changed_record_schema(self, req_ls):
+        ls, trlc_file = req_ls
+        uri = uri_from_file(trlc_file)
+        params = _hover_params(uri, 9, REQ_TRLC.splitlines()[9].index("FeatA"))
+        schema_uri = unquote(
+            uri_from_file(
+                os.path.join(os.path.dirname(trlc_file), "req schema.rsl")
+            )
+        )
+        hover_mod.register(ls)
+        hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
+        assert hover_fn(ls, params) is not None
+        ls.workspace.text_documents[schema_uri] = SimpleNamespace(
+            source=REQ_RSL.replace("summary ", "title ")
+        )
+
+        assert hover_fn(ls, params) is None
+
+    def test_record_markdown_is_escaped(self, req_ls, monkeypatch):
         ls, trlc_file = req_ls
         uri = uri_from_file(trlc_file)
         line = REQ_TRLC.splitlines()[9]
@@ -487,7 +505,12 @@ class TestHoverOnRecordObject:
         hover_mod.register(ls)
         hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
         feat_a = _parsed_object(ls, uri, trlc_file, "FeatA")
-        feat_a.field["description"].value = "Use **bold** <tag> & text."
+        monkeypatch.setattr(
+            feat_a.field["description"],
+            "value",
+            "Use **bold** <tag> & text.\n\n1. [label](command:example)",
+        )
+        monkeypatch.setattr(feat_a.field["summary"], "value", "left | `right`")
 
         result = hover_fn(ls, _hover_params(uri, line=9, col=col))
 
@@ -496,8 +519,10 @@ class TestHoverOnRecordObject:
             r"Use \*\*bold\*\* &lt;tag&gt; &amp; text."
             in result.contents.value
         )
+        assert r"1\. \[label\](command:example)" in result.contents.value
+        assert r"| `summary` | `` left \| `right` `` |" in result.contents.value
 
-    def test_field_count_and_value_are_bounded(self, req_ls):
+    def test_field_count_and_value_are_bounded(self, req_ls, monkeypatch):
         ls, trlc_file = req_ls
         uri = uri_from_file(trlc_file)
         line = REQ_TRLC.splitlines()[16]
@@ -505,7 +530,7 @@ class TestHoverOnRecordObject:
         hover_mod.register(ls)
         hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
         alt = _parsed_object(ls, uri, trlc_file, "Alt")
-        alt.field["extra_01"].value = "x" * 300
+        monkeypatch.setattr(alt.field["extra_01"], "value", "x" * 300)
 
         result = hover_fn(ls, _hover_params(uri, line=16, col=col))
 
@@ -520,7 +545,7 @@ class TestHoverOnRecordObject:
         assert "*1 more field not shown*" in result.contents.value
         assert "`extra_11`" not in result.contents.value
 
-    def test_long_description_is_truncated(self, req_ls):
+    def test_long_description_is_truncated(self, req_ls, monkeypatch):
         ls, trlc_file = req_ls
         uri = uri_from_file(trlc_file)
         line = REQ_TRLC.splitlines()[9]
@@ -528,7 +553,7 @@ class TestHoverOnRecordObject:
         hover_mod.register(ls)
         hover_fn = ls.get_handler(TEXT_DOCUMENT_HOVER)
         feat_a = _parsed_object(ls, uri, trlc_file, "FeatA")
-        feat_a.field["description"].value = "x" * 2100
+        monkeypatch.setattr(feat_a.field["description"], "value", "x" * 2100)
 
         result = hover_fn(ls, _hover_params(uri, line=9, col=col))
 
