@@ -222,8 +222,7 @@ def qualify_owners(
     ignored: Collection[str],
     source_label: str | None = None,
 ) -> list[OwnerCandidate]:
-    """Filter generic rules, then rank eligible closures by size, by whether
-    they list the file in ``srcs``, and by label.
+    """Filter generic rules, then rank eligible closures by size and label.
 
     Rules that reference the file only through another attribute (e.g. a
     test's ``data``) are resolved only when no ``srcs`` owner qualifies, so
@@ -261,7 +260,6 @@ def qualify_owners(
         key=lambda owner: (
             owner.closure is None,
             len(owner.closure.files) if owner.closure else 0,
-            not lists_source(owner.target),
             owner.target.label,
         ),
     )

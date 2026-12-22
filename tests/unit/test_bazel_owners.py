@@ -75,7 +75,7 @@ class TestQualifyOwners:
             {"//pkg:req": _closure("/pkg/item.trlc", SCHEMA)}
         )
         owners = qualify_owners(
-            [_target("a_test"), _target("req", [SOURCE])],
+            [_target("a_test"), _target("req", ["@@//pkg:item.trlc"])],
             resolve,
             None,
             (),
@@ -122,18 +122,6 @@ class TestQualifyOwners:
         )
         assert sorted(calls) == ["//pkg:big", "//pkg:small"]
         assert [o.target.label for o in owners] == ["//pkg:small", "//pkg:big"]
-
-    def test_srcs_owner_wins_an_equal_closure_tie_over_label_order(self):
-        closure = _closure("/pkg/item.trlc", SCHEMA)
-        resolve, _ = _resolver({"//pkg:a": closure, "//pkg:z": closure})
-        owners = qualify_owners(
-            [_target("a"), _target("z", ["@@//pkg:item.trlc"])],
-            resolve,
-            None,
-            (),
-            SOURCE,
-        )
-        assert owners[0].target.label == "//pkg:z"
 
 
 def _discovery(*owners, outcome="success", direct_partial=False):

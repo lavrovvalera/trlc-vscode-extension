@@ -192,7 +192,7 @@ for the setting descriptions.
   reference it only through another attribute, such as a test's `data`, are
   resolved only when no `srcs` rule qualifies, so opening a file doesn't
   query their dependencies. By default, the eligible target with the fewest
-  parse files wins; ties prefer a `srcs` rule, then the target label.
+  parse files wins, with ties broken by target label.
   **TRLC: Select Scope Source…** lists eligible
   targets when Bazel is the active source; choosing one affects only the
   current file. The status details also offer **Choose Bazel target…** when
