@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Mapping, Protocol
 
-from lsprotocol.types import Position
+from lsprotocol.types import ClientCapabilities, Position
 from pygls.workspace.position_codec import PositionCodec
 
 from .bazel import BazelManagerCache
@@ -186,6 +186,7 @@ class ServerProtocol(
     bazel_cache: BazelManagerCache
     bazel_discovery: dict[str, OwnerDiscovery]
     bazel_selections: dict[str, str]
+    client_capabilities: ClientCapabilities
     workspace: WorkspaceProtocol
     work_done_progress: Any  # pygls WorkDoneProgressManager
     CONFIGURATION_SECTION: str

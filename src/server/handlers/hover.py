@@ -19,6 +19,7 @@
 # *******************************************************************************
 """Hover handler."""
 
+import re
 from typing import Optional
 
 import trlc.ast
@@ -39,6 +40,13 @@ from ..token_utils import (
     resolve_unresolved_record_reference,
 )
 
+_MAX_DESCRIPTION_LENGTH = 2000
+_MAX_FIELD_COUNT = 12
+_MAX_ARRAY_ITEMS = 5
+_MAX_FIELD_VALUE_LENGTH = 200
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_!\[\]~])")
+_MARKDOWN_BLOCK_START = re.compile(r"^(#{1,6}|[-+=]|\d+([.)]))")
+
 
 def _type_label(declared_type: trlc.ast.Type) -> str:
     if isinstance(declared_type, trlc.ast.Array_Type):
@@ -58,6 +66,155 @@ def _type_label(declared_type: trlc.ast.Type) -> str:
     return declared_type.name
 
 
+def _inline_code(text: str) -> str:
+    text = " ".join(text.split())
+    fence = "`" * (
+        max((len(run) for run in re.findall(r"`+", text)), default=0) + 1
+    )
+    padding = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{padding}{text}{padding}{fence}"
+
+
+def _escape_markdown(text: str) -> str:
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    lines = []
+    for line in text.splitlines():
+        line = _MARKDOWN_SPECIAL.sub(r"\\\1", line.lstrip())
+        lines.append(
+            _MARKDOWN_BLOCK_START.sub(
+                lambda match: (
+                    match[1][:-1] + "\\" + match[2]
+                    if match[2]
+                    else "\\" + match[1]
+                ),
+                line,
+            )
+        )
+    return "\n".join(lines)
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    while True:
+        suffix = f" … ({omitted} more characters)"
+        prefix = text[: max(0, limit - len(suffix))].rstrip()
+        updated_omitted = len(text) - len(prefix)
+        if updated_omitted == omitted:
+            return prefix + suffix
+        omitted = updated_omitted
+
+
+def _hover_markup_kind(ls: ServerProtocol) -> MarkupKind:
+    text_document = ls.client_capabilities.text_document
+    hover = text_document.hover if text_document is not None else None
+    formats = hover.content_format if hover is not None else None
+    for markup_kind in formats or (MarkupKind.PlainText,):
+        if markup_kind in (MarkupKind.Markdown, MarkupKind.PlainText):
+            return markup_kind
+    return MarkupKind.PlainText
+
+
+def _field_value_text(value: trlc.ast.Expression) -> str:
+    if isinstance(value, trlc.ast.Array_Aggregate):
+        items = [
+            _field_value_text(item) for item in value.value[:_MAX_ARRAY_ITEMS]
+        ]
+        omitted = len(value.value) - _MAX_ARRAY_ITEMS
+        if omitted > 0:
+            suffix = f", … (+{omitted} more)]"
+            prefix_limit = _MAX_FIELD_VALUE_LENGTH - len(suffix) - 1
+            text = "[" + _truncate(", ".join(items), prefix_limit) + suffix
+            return text
+        text = "[" + ", ".join(items) + "]"
+    elif isinstance(value, trlc.ast.Tuple_Aggregate):
+        parts = []
+        separator = ""
+        for item in value.typ.iter_sequence():
+            if isinstance(item, trlc.ast.Separator):
+                separator = f" {item.to_string()} "
+                continue
+            field = value.value[item.name]
+            if isinstance(field, trlc.ast.Implicit_Null):
+                break
+            parts.append(separator + _field_value_text(field))
+            separator = ", "
+        text = "".join(parts)
+        if not value.typ.has_separators():
+            text = f"({text})"
+    elif isinstance(value, trlc.ast.Record_Reference):
+        text = f"{value.package.name}.{value.name}"
+    else:
+        text = value.to_string()
+    return _truncate(text, _MAX_FIELD_VALUE_LENGTH)
+
+
+def _record_object_contents(
+    ast_obj: trlc.ast.Record_Object,
+    component_name: str,
+    markup_kind: MarkupKind,
+) -> Optional[MarkupContent]:
+    if not component_name:
+        return None
+
+    markdown = markup_kind == MarkupKind.Markdown
+    description = _record_object_description(ast_obj, component_name)
+    if description is not None:
+        description = _truncate(description, _MAX_DESCRIPTION_LENGTH)
+
+    object_name = ast_obj.fully_qualified_name()
+    lines = [
+        f"**{_escape_markdown(object_name)}**" if markdown else object_name,
+        "",
+        "Type: "
+        + (
+            _inline_code(ast_obj.n_typ.fully_qualified_name())
+            if markdown
+            else ast_obj.n_typ.fully_qualified_name()
+        ),
+    ]
+    if description:
+        lines.extend(
+            [
+                "",
+                "### Description" if markdown else "Description:",
+                "",
+                _escape_markdown(description) if markdown else description,
+            ]
+        )
+
+    fields = []
+    for component in ast_obj.n_typ.all_components():
+        value = ast_obj.field.get(component.name)
+        if value is None or isinstance(value, trlc.ast.Implicit_Null):
+            continue
+        if description is not None and component.name == component_name:
+            continue
+        fields.append((component.name, value))
+
+    if fields:
+        lines.extend(["", "### Fields" if markdown else "Fields:", ""])
+        if markdown:
+            lines.extend(["| Field | Value |", "| --- | --- |"])
+        for name, value in fields[:_MAX_FIELD_COUNT]:
+            field_value = " ".join(_field_value_text(value).split())
+            if markdown:
+                cell = _inline_code(field_value or '""').replace("|", r"\|")
+                lines.append(f"| {_inline_code(name)} | {cell} |")
+            else:
+                lines.append(f"- {name}: {field_value}")
+        if len(fields) > _MAX_FIELD_COUNT:
+            count = len(fields) - _MAX_FIELD_COUNT
+            noun = "field" if count == 1 else "fields"
+            omitted_fields = f"{count} more {noun} not shown"
+            lines.extend(
+                ["", f"*{omitted_fields}*" if markdown else omitted_fields]
+            )
+
+    return MarkupContent(kind=markup_kind, value="\n".join(lines))
+
+
 def _component_contents(
     ls: ServerProtocol, token: Token, component: trlc.ast.Composite_Component
 ) -> Optional[MarkupContent]:
@@ -72,31 +229,14 @@ def _component_contents(
     return MarkupContent(kind=MarkupKind.PlainText, value=text)
 
 
-def _record_object_description(ast_obj, component_name: str) -> Optional[str]:
-    """Return the string value of *ast_obj*'s *component_name* field, or
-    ``None`` if it isn't a :class:`Record_Object`, *component_name* is
-    empty, has no such field, or that field isn't a plain string.
-
-    ``Record_Type``/``Tuple_Type``/``Composite_Component``/``Enumeration_Type``
-    have their own ``.description`` Python attribute (an RSL doc-comment on
-    the schema element itself — see :attr:`hover`'s own docstring). A
-    ``Record_Object`` (a declared instance, e.g. a requirement referenced by
-    name in a ``derived_from`` list) has no such attribute at all — its
-    fields live in ``.field`` instead — so hovering over a reference to one
-    would otherwise silently show nothing. Which field (if any) holds a
-    human-readable summary is entirely schema-specific — not a TRLC
-    language concept — so *component_name* comes from
-    ``trlcServer.hover.descriptionComponent`` (default ``"description"``,
-    empty string disables this) rather than being hardcoded to any one
-    project's convention.
-    """
-    if not component_name or not isinstance(ast_obj, trlc.ast.Record_Object):
-        return None
+def _record_object_description(
+    ast_obj: trlc.ast.Record_Object, component_name: str
+) -> Optional[str]:
+    """Read the schema-specific description only from a string field."""
     value = ast_obj.field.get(component_name)
-    if value is None or isinstance(value, trlc.ast.Implicit_Null):
+    if not isinstance(value, trlc.ast.String_Literal):
         return None
-    text = value.to_python_object()
-    return text if isinstance(text, str) else None
+    return value.value
 
 
 def register(server: "ServerProtocol") -> None:
@@ -109,11 +249,7 @@ def register(server: "ServerProtocol") -> None:
         Enumeration_Type and Enumeration_Literal_Spec at
         the identifier token at a given cursor position associated with the
         described AST object. Linked components show their declared schema.
-        For a reference to a Record_Object instance
-        (e.g. a name used in a derived_from list), shows the value of its
-        configured description component instead (see
-        :func:`_record_object_description` and
-        ``trlcServer.hover.descriptionComponent``).
+        Record names and references show a preview of the resolved record.
 
         Falls back to a lex-only pass plus name-based symbol lookup (see
         :func:`~server.token_utils.resolve_identifier_at_position`) when the
@@ -149,14 +285,28 @@ def register(server: "ServerProtocol") -> None:
                 else Hover(contents=contents, range=tok_rng)
             )
 
-        config = ls.get_config_for_uri(params.text_document.uri)
-        desc = _record_object_description(
-            ast_obj, config.hover_description_component
-        )
-        if desc is None:
-            try:
-                desc = ast_obj.description
-            except AttributeError:
+        if isinstance(ast_obj, trlc.ast.Record_Object):
+            if open_source_has_changed(ls.workspace, ast_obj.location):
                 return None
+            config = ls.get_config_for_uri(params.text_document.uri)
+            contents = _record_object_contents(
+                ast_obj,
+                config.hover_description_component,
+                _hover_markup_kind(ls),
+            )
+            return (
+                None
+                if contents is None
+                else Hover(contents=contents, range=tok_rng)
+            )
 
-        return Hover(contents=desc, range=tok_rng)
+        if isinstance(
+            ast_obj,
+            (
+                trlc.ast.Composite_Type,
+                trlc.ast.Enumeration_Type,
+                trlc.ast.Enumeration_Literal_Spec,
+            ),
+        ):
+            return Hover(contents=ast_obj.description, range=tok_rng)
+        return None
