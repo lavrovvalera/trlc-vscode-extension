@@ -200,9 +200,8 @@ for the setting descriptions.
   Code workspace state, not in `settings.json`; choices for files that no
   longer exist are forgotten when the extension starts. Choosing a target,
   including the default one, pins it until **Reset to automatic**. If a
-  selected target is
-  deleted or no longer references the file, TRLC forgets the choice, uses the
-  next eligible target, and shows one notice.
+  selected target is deleted or no longer references the file, TRLC forgets
+  the choice, uses the next eligible target, and shows one notice.
 - Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
   `WORKSPACE`, `WORKSPACE.bazel`, `MODULE.bazel`, `REPO.bazel`, and `.bzl`
   files) refresh discovery and can move open files into a different target
@@ -221,7 +220,7 @@ wording).
 | `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
 | `Trlc Server: Exclude Patterns` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
 | `Trlc Server > Bazel: Executable` | `bazel` | Path to the bazel executable for parseMode: bazel. |
-| `Trlc Server > Bazel: Rule Classes` (deprecated) | `null` | Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner. |
+| `Trlc Server > Bazel: Rule Classes` (deprecated) | `null` | Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner and shows a warning. |
 | `Trlc Server > Bazel: Ignored Owner Classes` (user setting) | `[]` | Additional Bazel rule classes to exclude from automatic owner discovery. |
 | `Trlc Server > Bazel: Use Shared Server` | `false` | If true, reuse the default Bazel server (faster but may interfere with your build). If false, use a dedicated output_base per workspace. |
 | `Trlc Server > Bazel: Query Timeout Seconds` | `180` | Timeout (seconds) for a single 'bazel query' call. The first query against a fresh/cold Bazel server (the default unless useSharedServer is true) can take much longer than a warm-server query, especially on large repos or slow filesystems. |
