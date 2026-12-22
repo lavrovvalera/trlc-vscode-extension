@@ -106,6 +106,8 @@ def main() -> int:
                 (
                     f'<rule class="_wrapped" name="{SECOND_OWNER}">'
                     '<string name="generator_function" value="requirements"/>'
+                    '<list name="srcs"><label value="//pkg:example.trlc"/>'
+                    '<label value="//pkg:extra.trlc"/></list>'
                     "</rule></query_result>"
                 ),
             )
@@ -114,7 +116,9 @@ def main() -> int:
         )
     elif query == 'same_pkg_direct_rdeps("//pkg:extra.trlc")' and second:
         sys.stdout.write(
-            f'<query><rule class="_wrapped" name="{SECOND_OWNER}"/></query>'
+            f'<query><rule class="_wrapped" name="{SECOND_OWNER}">'
+            '<list name="srcs"><label value="//pkg:example.trlc"/>'
+            '<label value="//pkg:extra.trlc"/></list></rule></query>'
         )
     elif query == f'deps("{SECOND_OWNER}")':
         if not second and graph != "detached owner":

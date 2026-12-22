@@ -183,8 +183,12 @@ for the setting descriptions.
   discovery. A configured list is still a strict filter on rule class names,
   not on public macro names. Use the user setting
   `trlcServer.bazel.ignoredOwnerClasses` if you only want to exclude classes.
-- By default, the eligible target with the fewest parse files wins, with ties
-  broken by target label. **TRLC: Select Scope Source…** lists eligible
+- Rules that list the file in `srcs` are considered first. Rules that
+  reference it only through another attribute, such as a test's `data`, are
+  resolved only when no `srcs` rule qualifies, so opening a file doesn't
+  query their dependencies. By default, the eligible target with the fewest
+  parse files wins; ties prefer a `srcs` rule, then the target label.
+  **TRLC: Select Scope Source…** lists eligible
   targets when Bazel is the active source; choosing one affects only the
   current file. The status details also offer **Choose Bazel target…** when
   there are multiple eligible targets. Target choices survive reload in VS

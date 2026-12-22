@@ -415,6 +415,15 @@ class BazelClient:
         return BazelQueryResult(result.stdout, partial_error)
 
 
+def normalize_main_label(label: str) -> str:
+    """Spell a main-repository label as ``//pkg:name``, whether Bazel printed
+    it as ``//``, ``@//`` or ``@@//``."""
+    for prefix in ("@@//", "@//"):
+        if label.startswith(prefix):
+            return label[len(prefix) - 2 :]
+    return label
+
+
 # Bound memory spent on malformed or unexpectedly large query output.
 _MAX_XML_BYTES = 64 * 1024 * 1024
 
@@ -629,11 +638,15 @@ class BazelTargetManager:
         )
         self._closures: _QueryCache[BazelTargetClosure] = _QueryCache(timeout)
 
+    def source_label(self, file_path: str) -> str | None:
+        """Return *file_path*'s label in its enclosing Bazel package."""
+        return self.bazel_client.package_file_label(file_path)
+
     def direct_owners(
         self, file_path: str
     ) -> tuple[list[BazelTarget], str | None]:
         """Return direct rules and any partial query warning."""
-        label = self.bazel_client.package_file_label(file_path)
+        label = self.source_label(file_path)
         if label is None:
             return [], None
         return self._owners.get(

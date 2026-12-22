@@ -539,6 +539,7 @@ def test_rule_class_change_rebinds_previously_unowned_file(
     def build(root, _config):
         return SimpleNamespace(
             workspace_root=root,
+            source_label=lambda _: None,
             direct_owners=lambda _: (
                 [BazelTarget("//:owner", "", "owner", "custom_trlc")],
                 None,

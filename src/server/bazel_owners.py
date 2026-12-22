@@ -29,6 +29,7 @@ from .bazel import (
     BazelTargetManager,
     BazelTargetNotFoundError,
     BazelUnavailable,
+    normalize_main_label,
 )
 from .server_config import ServerConfig
 
@@ -174,6 +175,7 @@ def discover_owners(
             manager.files_for_target,
             config.bazel_rule_classes,
             config.bazel_ignored_owner_classes,
+            manager.source_label(path),
         )
     )
     eligible = any(owner.closure for owner in candidates)
@@ -218,10 +220,25 @@ def qualify_owners(
     resolve: Callable[[str], BazelTargetClosure],
     rule_classes: Collection[str] | None,
     ignored: Collection[str],
+    source_label: str | None = None,
 ) -> list[OwnerCandidate]:
-    """Filter generic rules, then rank eligible closures by size and label."""
+    """Filter generic rules, then rank eligible closures by size, by whether
+    they list the file in ``srcs``, and by label.
+
+    Rules that reference the file only through another attribute (e.g. a
+    test's ``data``) are resolved only when no ``srcs`` owner qualifies, so
+    opening a file doesn't pay for their often large ``deps()`` queries.
+    """
+    source = normalize_main_label(source_label) if source_label else None
+
+    def lists_source(target: BazelTarget) -> bool:
+        return source is not None and any(
+            normalize_main_label(label) == source for label in target.srcs
+        )
+
     result = []
-    for target in targets:
+    deferred = []
+    for target in sorted(targets, key=lambda target: not lists_source(target)):
         reason = None
         if target.rule_class in GENERIC_OWNER_CLASSES:
             reason = "Generic Bazel rule class"
@@ -233,36 +250,42 @@ def qualify_owners(
             reason = "Not allowed by deprecated bazel.ruleClasses"
         if reason:
             result.append(OwnerCandidate(target, exclusion=reason))
-            continue
-        try:
-            closure = resolve(target.label)
-        except BazelUnavailable as error:
-            result.append(
-                OwnerCandidate(
-                    target,
-                    exclusion=str(error),
-                    query_problem=str(error),
-                    missing=isinstance(error, BazelTargetNotFoundError),
-                )
-            )
-            continue
-        if any(path.endswith(".rsl") for path in closure.files):
-            result.append(
-                OwnerCandidate(target, closure, query_problem=closure.warning)
-            )
+        elif lists_source(target) or not any(
+            owner.closure and lists_source(owner.target) for owner in result
+        ):
+            result.append(_qualify(target, resolve))
         else:
-            result.append(
-                OwnerCandidate(
-                    target,
-                    exclusion="No source .rsl in the closure",
-                    query_problem=closure.warning,
-                )
-            )
+            deferred.append(OwnerCandidate(target, exclusion=_NOT_RESOLVED))
     return sorted(
-        result,
+        result + deferred,
         key=lambda owner: (
             owner.closure is None,
             len(owner.closure.files) if owner.closure else 0,
+            not lists_source(owner.target),
             owner.target.label,
         ),
+    )
+
+
+_NOT_RESOLVED = "Not resolved: another target lists this file in srcs"
+
+
+def _qualify(
+    target: BazelTarget, resolve: Callable[[str], BazelTargetClosure]
+) -> OwnerCandidate:
+    try:
+        closure = resolve(target.label)
+    except BazelUnavailable as error:
+        return OwnerCandidate(
+            target,
+            exclusion=str(error),
+            query_problem=str(error),
+            missing=isinstance(error, BazelTargetNotFoundError),
+        )
+    if any(path.endswith(".rsl") for path in closure.files):
+        return OwnerCandidate(target, closure, query_problem=closure.warning)
+    return OwnerCandidate(
+        target,
+        exclusion="No source .rsl in the closure",
+        query_problem=closure.warning,
     )

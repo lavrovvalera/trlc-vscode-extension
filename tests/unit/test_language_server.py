@@ -51,6 +51,7 @@ from .conftest import patch_build_target_manager_failure
 def _owner_manager(root, labels):
     return SimpleNamespace(
         workspace_root=str(root),
+        source_label=lambda _: None,
         direct_owners=lambda _: (
             [BazelTarget(label, "", "", "private") for label in labels],
             None,
