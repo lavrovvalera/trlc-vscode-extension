@@ -106,3 +106,12 @@ export async function removeMissingBazelOwner(state: Memento, uri: string, label
         await storeBazelOwner(state, uri, null);
     }
 }
+
+/** Forgets saved target choices for files that no longer exist. */
+export async function pruneBazelOwners(state: Memento, exists: (uri: string) => boolean): Promise<void> {
+    for (const uri of Object.keys(storedBazelOwners(state))) {
+        if (!exists(uri)) {
+            await storeBazelOwner(state, uri, null);
+        }
+    }
+}

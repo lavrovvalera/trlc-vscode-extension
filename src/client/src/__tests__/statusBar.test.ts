@@ -22,7 +22,7 @@
 import * as assert from "assert";
 import type { Memento } from "vscode";
 
-import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
+import { formatBazelScope, pruneBazelOwners, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
 import { formatStatusBarDisplay, scopeDetailsEntries, ScopeStatus, toScopeFileItems, type ScopeDetailsItem } from "../statusBarFormat";
 import {
     applyScopeSource,
@@ -143,7 +143,7 @@ describe("scope source picker", () => {
             ownerOverride: undefined,
         }).filter(entry => !("separator" in entry) && entry.action.type === "owner");
         assert.deepStrictEqual(entries.map(entry => "action" in entry && [entry.label, entry.detail, entry.action]), [
-            ["//pkg:a", "Default target · Current parsed scope", { type: "owner", label: null }],
+            ["//pkg:a", "Default target · Current parsed scope", { type: "owner", label: "//pkg:a" }],
             ["//pkg:b", undefined, { type: "owner", label: "//pkg:b" }],
         ]);
         assert.match((entries[1] as { description: string }).description, /2 parse files/);
@@ -262,6 +262,14 @@ describe("formatStatusBarDisplay", () => {
     });
 
     describe("Bazel owner workspace state", () => {
+        it("prunes saved choices only for files that no longer exist", async () => {
+            const state = workspaceState();
+            await storeBazelOwner(state, "file:///ws/kept.trlc", "//pkg:a");
+            await storeBazelOwner(state, "file:///ws/gone.trlc", "//pkg:b");
+            await pruneBazelOwners(state, uri => uri.endsWith("kept.trlc"));
+            assert.deepStrictEqual(storedBazelOwners(state), { "file:///ws/kept.trlc": "//pkg:a" });
+        });
+
         it("restores per-file preferences and clears only the matching deleted choice", async () => {
             const values = new Map<string, unknown>();
             function get<T>(key: string): T | undefined;

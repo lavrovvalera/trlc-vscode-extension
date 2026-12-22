@@ -165,7 +165,7 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
                 owner.label === context.bazel?.publishedOwner ? "Current parsed scope" : undefined,
             ].filter(Boolean).join(" · ") || undefined,
             picked: owner.label === (context.ownerOverride ?? context.bazel?.publishedOwner),
-            action: { type: "owner", label: index === 0 ? null : owner.label },
+            action: { type: "owner", label: owner.label },
         }));
     } else if (context.candidates.includes("bazel")) {
         entries.push({ separator: "Bazel targets" }, {

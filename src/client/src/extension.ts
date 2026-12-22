@@ -32,6 +32,7 @@
 "use strict";
 
 import * as path from "path";
+import { existsSync } from "fs";
 import {
     commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, TextEditor, Uri, languages,
     window, workspace,
@@ -63,6 +64,7 @@ import {
 import {
     BazelScopeInfo,
     formatBazelScope,
+    pruneBazelOwners,
     removeMissingBazelOwner,
     storeBazelOwner,
     storedBazelOwners,
@@ -551,6 +553,11 @@ export async function activate(context: ExtensionContext): Promise<void> {
     await ensureDependencies(context, pythonInterpreter, logger);
 
     const cwd = path.join(__dirname, "..", "..");
+
+    await pruneBazelOwners(context.workspaceState, uri => {
+        const saved = Uri.parse(uri);
+        return saved.scheme !== "file" || existsSync(saved.fsPath);
+    }).catch(error => logger.warn(`TRLC: Could not prune saved Bazel targets: ${error}`));
 
     if (context.extensionMode === ExtensionMode.Development) {
         logger.info("Activate server");

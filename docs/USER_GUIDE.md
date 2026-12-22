@@ -192,7 +192,10 @@ for the setting descriptions.
   targets when Bazel is the active source; choosing one affects only the
   current file. The status details also offer **Choose Bazel target…** when
   there are multiple eligible targets. Target choices survive reload in VS
-  Code workspace state, not in `settings.json`. If a selected target is
+  Code workspace state, not in `settings.json`; choices for files that no
+  longer exist are forgotten when the extension starts. Choosing a target,
+  including the default one, pins it until **Reset to automatic**. If a
+  selected target is
   deleted or no longer references the file, TRLC forgets the choice, uses the
   next eligible target, and shows one notice.
 - Changes to Bazel settings and watched build files (`BUILD`, `BUILD.bazel`,
