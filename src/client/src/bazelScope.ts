@@ -31,12 +31,12 @@ export interface BazelOwnerInfo {
 const OUTCOME_TEXT = {
     pending: "Waiting for Bazel discovery",
     noWorkspace: "No Bazel workspace found",
-    noOwner: "No same-package direct owner",
-    excludedOwners: "Only excluded owners",
+    noOwner: "No target directly references this file in its Bazel package",
+    excludedOwners: "Only excluded targets found",
     failed: "Bazel query failed",
     partial: "Partial Bazel query result",
     missingTarget: "Bazel target no longer exists",
-    staleOwner: "Saved Bazel owner is no longer eligible",
+    staleOwner: "Saved Bazel target is no longer eligible",
     success: "Bazel query succeeded",
 };
 
@@ -54,6 +54,10 @@ export interface BazelScopeInfo {
     owners: BazelOwnerInfo[];
 }
 
+export function eligibleBazelTargets(info: BazelScopeInfo | undefined): BazelOwnerInfo[] {
+    return info?.owners.filter(owner => owner.exclusion === null) ?? [];
+}
+
 export function describeOwner(owner: BazelOwnerInfo): string {
     const rule = owner.macro ? `${owner.ruleClass}, macro ${owner.macro}` : owner.ruleClass;
     return `${rule}; ${owner.exclusion ?? `${owner.closureSize} parse files`}`;
@@ -64,8 +68,8 @@ export function formatBazelScope(uri: string, info: BazelScopeInfo): string {
         `TRLC Bazel scope: ${uri}`,
         `Bazel root: ${info.root ?? "(none)"}`,
         `Last query: ${describeBazelOutcome(info.outcome)}`,
-        `Selected owner: ${info.selectedOwner ?? "(none)"}`,
-        `Published owner: ${info.publishedOwner ?? "(none)"}`,
+        `Selected target: ${info.selectedOwner ?? "(none)"}`,
+        `Published target: ${info.publishedOwner ?? "(none)"}`,
         `Saved choice: ${info.preferredOwner ?? "(automatic)"}`,
     ];
     if (info.detail) {

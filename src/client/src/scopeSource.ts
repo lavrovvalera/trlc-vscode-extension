@@ -22,7 +22,7 @@ import { statSync } from "fs";
 import { dirname, join } from "path";
 import type { Memento } from "vscode";
 
-import { describeOwner, storeBazelOwner, type BazelScopeInfo } from "./bazelScope";
+import { describeOwner, eligibleBazelTargets, storeBazelOwner, type BazelScopeInfo } from "./bazelScope";
 
 export type ScopeMode = "bazel" | "repo" | "directory" | "workspace";
 export type ScopeSourceOrigin = "auto" | "chosen" | "setting";
@@ -146,7 +146,7 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
         picked: chosen === undefined,
         action: { type: "automatic" },
     }];
-    const owners = context.bazel?.owners.filter(owner => owner.exclusion === null) ?? [];
+    const owners = eligibleBazelTargets(context.bazel);
     if (owners.length) {
         entries.push({ separator: "Bazel targets" });
         owners.forEach((owner, index) => entries.push({
@@ -162,7 +162,7 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
     } else if (context.candidates.includes("bazel")) {
         entries.push({ separator: "Bazel targets" }, {
             label: MODE_NAMES.bazel,
-            description: "Starts a Bazel server; owners are listed once it runs",
+            description: "Starts a Bazel server; targets are listed once it runs",
             picked: chosen === "bazel",
             action: { type: "mode", mode: "bazel" },
         });
@@ -173,7 +173,7 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
     }
     entries.push({ separator: "" }, {
         label: "Reset to automatic",
-        description: "Forget this folder's choice and this file's owner",
+        description: "Forget this folder's source and this file's Bazel target choice",
         action: { type: "reset" },
     });
     return entries;

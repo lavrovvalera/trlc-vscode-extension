@@ -235,8 +235,9 @@ Available via `F1` / Command Palette:
   with the Bazel root, eligible and excluded targets, rule classes and macros,
   closure sizes, selected and published targets, and the last query outcome.
 - **TRLC: Select Scope Source…** — choose Automatic, an eligible Bazel target,
-  or a folder/directory/open-files source. Also opened by clicking the status
-  bar item; **Reset to automatic** clears the local picker choices.
+  or a folder/directory/open-files source. In the status bar details, choose
+  **Change scope source…** to open the same picker. **Reset to automatic**
+  clears the local picker choices.
 
 ## Troubleshooting
 

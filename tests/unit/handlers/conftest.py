@@ -231,7 +231,9 @@ class FakeLanguageServer(HandlerRegistryMixin):
         def factory():
             return ParseContext(
                 scope_id=scope_id,
-                result=ParseResult(vsm=vsm),
+                result=ParseResult(
+                    vsm=vsm, parse_mode=parse_mode or self.config.parse_mode
+                ),
                 parse_mode=parse_mode or self.config.parse_mode,
             )
 

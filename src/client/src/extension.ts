@@ -33,7 +33,7 @@
 
 import * as path from "path";
 import {
-    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItem, QuickPickItemKind, TextEditor, Uri, languages,
+    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, TextEditor, Uri, languages,
     window, workspace,
 } from "vscode";
 import {
@@ -46,7 +46,7 @@ import { createLogger, Logger } from "./log";
 import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
 import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
-import { scopeSourceName, scopeSourceOriginName, toScopeFileItems } from "./statusBarFormat";
+import { scopeDetailsEntries, toScopeFileItems, type ScopeDetailsItem, type ScopeDetailsResponse } from "./statusBarFormat";
 import {
     applyScopeSource,
     bazelTargetEntries,
@@ -62,7 +62,6 @@ import {
 } from "./scopeSource";
 import {
     BazelScopeInfo,
-    describeBazelOutcome,
     formatBazelScope,
     removeMissingBazelOwner,
     storeBazelOwner,
@@ -79,6 +78,7 @@ const scopeSourcePrompt = new ScopeSourcePrompt();
 /** Custom requests handled by server/handlers/status.py. */
 const SCOPE_STATUS_METHOD = "trlc/scopeStatus";
 const SCOPE_FILES_METHOD = "trlc/scopeFiles";
+const SCOPE_DETAILS_METHOD = "trlc/scopeDetails";
 const BAZEL_SCOPE_METHOD = "trlc/bazelScope";
 const SET_BAZEL_OWNER_METHOD = "trlc/setBazelOwner";
 const BAZEL_OWNER_REMOVED_METHOD = "trlc/bazelOwnerRemoved";
@@ -242,30 +242,23 @@ async function refreshScopeStatus(editor: TextEditor | undefined): Promise<void>
     }
 }
 
-async function currentBazelScope(): Promise<{ uri: string; info: BazelScopeInfo } | undefined> {
-    const editor = window.activeTextEditor;
-    if (!client || !editor || editor.document.languageId !== TRLC_LANGUAGE_ID) {
+async function showBazelScope(channel: LogOutputChannel, uri?: string): Promise<void> {
+    const document = window.activeTextEditor?.document;
+    uri ??= document?.languageId === TRLC_LANGUAGE_ID ? document.uri.toString() : undefined;
+    if (!client || !uri) {
         void window.showInformationMessage("TRLC: Open a .trlc/.rsl file to inspect its Bazel scope.");
         return;
     }
-    const uri = editor.document.uri.toString();
     try {
         const info = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri });
         if (info) {
-            return { uri, info };
+            channel.appendLine(formatBazelScope(uri, info));
+            channel.show(true);
+        } else {
+            void window.showInformationMessage("TRLC: This file is not configured for Bazel parse mode.");
         }
-        void window.showInformationMessage("TRLC: This file is not configured for Bazel parse mode.");
     } catch (error) {
         void window.showWarningMessage(`TRLC: Could not fetch the Bazel scope: ${error}`);
-    }
-    return undefined;
-}
-
-async function showBazelScope(channel: LogOutputChannel): Promise<void> {
-    const scope = await currentBazelScope();
-    if (scope) {
-        channel.appendLine(formatBazelScope(scope.uri, scope.info));
-        channel.show(true);
     }
 }
 
@@ -307,8 +300,11 @@ async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceAr
     try {
         // Answers null without querying unless Bazel is already the source.
         bazel = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri }) ?? undefined;
-    } catch {
-        bazel = undefined;
+    } catch (error) {
+        void window.showWarningMessage(`TRLC: Could not fetch Bazel targets: ${error}`);
+        if (args?.bazelTargetsOnly) {
+            return;
+        }
     }
     const sourceContext = {
         candidates: folder.uri.scheme === "file" ? detectScopeSources(folder.uri.fsPath) : [],
@@ -321,6 +317,10 @@ async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceAr
     const pickerEntries = args?.bazelTargetsOnly
         ? bazelTargetEntries(entries)
         : entries;
+    if (args?.bazelTargetsOnly && pickerEntries.length === 0) {
+        void window.showInformationMessage("TRLC: No eligible Bazel targets for this file now.");
+        return;
+    }
     const action = args?.action ?? await pickScopeSource(
         folder.name,
         pickerEntries,
@@ -373,26 +373,25 @@ async function showFilesInScope(): Promise<void> {
         window.showWarningMessage("TRLC: Could not fetch files in scope.");
         return;
     }
-    if (!response || response.files.length === 0) {
+    await pickScopeFile(response?.files ?? []);
+}
+
+async function pickScopeFile(files: string[]): Promise<void> {
+    if (files.length === 0) {
         window.showInformationMessage(
             "TRLC: No files in scope for this file yet."
         );
         return;
     }
 
-    const picked = await window.showQuickPick(toScopeFileItems(response.files), {
-        placeHolder: `TRLC: ${response.files.length} file(s) in scope`,
+    const picked = await window.showQuickPick(toScopeFileItems(files), {
+        placeHolder: `TRLC: ${files.length} file(s) in scope`,
         matchOnDescription: true,
     });
     if (picked) {
         const document = await workspace.openTextDocument(picked.path);
         await window.showTextDocument(document);
     }
-}
-
-interface ScopeDetailsItem extends QuickPickItem {
-    action?: "source" | "targets" | "files" | "bazel";
-    path?: string;
 }
 
 /** Shows the published scope details and lets the user open a listed file. */
@@ -404,21 +403,16 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
     }
 
     const uri = editor.document.uri.toString();
-    let status: ScopeStatus | null = null;
-    let files: string[] = [];
+    let scope: ScopeDetailsResponse;
     try {
-        [status, files] = await Promise.all([
-            client.sendRequest<ScopeStatus | null>(SCOPE_STATUS_METHOD, { uri }),
-            client.sendRequest<{ files: string[] } | null>(SCOPE_FILES_METHOD, { uri })
-                .then(response => response?.files ?? []),
-        ]);
+        scope = await client.sendRequest<ScopeDetailsResponse>(SCOPE_DETAILS_METHOD, { uri });
     } catch (error) {
         void window.showWarningMessage(`TRLC: Could not fetch scope details: ${error}`);
         return;
     }
 
     let bazel: BazelScopeInfo | undefined;
-    if (status?.parseMode === "bazel") {
+    if (scope.status?.parseMode === "bazel") {
         try {
             bazel = await client.sendRequest<BazelScopeInfo | null>(BAZEL_SCOPE_METHOD, { uri }) ?? undefined;
         } catch (error) {
@@ -426,71 +420,23 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
         }
     }
 
-    const folder = workspace.getWorkspaceFolder(editor.document.uri);
-    const source = status
-        ? `${scopeSourceName(status.parseMode)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`
-        : "No published parse scope";
-    const items: ScopeDetailsItem[] = [
-        {
-            label: status?.scopeId ? "Scope: parsed" : "Scope: not parsed",
-            kind: QuickPickItemKind.Separator,
-        },
-        {
-            label: `Source: ${source}`,
-            kind: QuickPickItemKind.Separator,
-        },
-        {
-            label: `${status?.parseMode === "bazel" ? "Bazel root" : "Workspace folder"}: `
-                + `${bazel?.root ?? folder?.uri.fsPath ?? "(not in a workspace folder)"}`,
-            kind: QuickPickItemKind.Separator,
-        },
-    ];
-    if (status?.bazelOwner || bazel?.selectedOwner || bazel?.publishedOwner) {
-        items.push({
-            label: `Bazel target: ${status?.bazelOwner?.label ?? bazel?.publishedOwner ?? bazel?.selectedOwner ?? ""}`,
-            kind: QuickPickItemKind.Separator,
-        });
+    if (window.activeTextEditor?.document.uri.toString() !== uri) {
+        return;
     }
-    if (status) {
-        items.push({
-            label: `Parse summary: ${status.fileCount} files · ${status.errorCount} errors · ${status.warningCount} warnings`,
-            kind: QuickPickItemKind.Separator,
-        });
-    }
-    if (bazel) {
-        items.push({
-            label: `Last Bazel query: ${describeBazelOutcome(bazel.outcome)}`
-                + (bazel.detail ? ` — ${bazel.detail}` : ""),
-            kind: QuickPickItemKind.Separator,
-        });
-    }
-
-    items.push({ label: `Files in scope (${files.length})`, kind: QuickPickItemKind.Separator });
-    if (files.length === 0) {
-        items.push({ label: "No files are currently published in this scope" });
-    } else {
-        items.push(...toScopeFileItems(files).map(file => ({
-            ...file,
-            detail: file.path.toLowerCase().endsWith(".rsl") ? "Schema" : "TRLC input",
-        })));
-    }
-    items.push({ label: "Actions", kind: QuickPickItemKind.Separator });
-    const eligibleTargetCount = bazel?.owners.filter(owner => owner.exclusion === null).length ?? 0;
-    if (status?.parseMode === "bazel" && eligibleTargetCount > 1) {
-        items.push({
-            label: `Choose Bazel target… (${eligibleTargetCount} available)`,
-            action: "targets",
-        });
-    }
-    items.push({ label: "Change scope source…", action: "source" }, { label: "Show Files In Scope…", action: "files" });
-    if (status?.parseMode === "bazel") {
-        items.push({ label: "Explain Bazel scope…", action: "bazel" });
-    }
-
-    const picked = await window.showQuickPick(items, {
-        title: "TRLC Scope",
+    const documentUri = editor.document.uri;
+    const items = scopeDetailsEntries(
+        scope,
+        bazel,
+        workspace.getWorkspaceFolder(documentUri)?.uri.fsPath,
+        documentUri.scheme === "file" ? path.dirname(documentUri.fsPath) : undefined,
+    ).map(entry => "separator" in entry
+        ? { label: entry.separator, kind: QuickPickItemKind.Separator }
+        : entry);
+    const picked = await window.showQuickPick<ScopeDetailsItem>(items, {
+        title: `TRLC Scope: ${path.basename(documentUri.path)}`,
         placeHolder: "Select a file to open, or choose a scope action",
         matchOnDescription: true,
+        matchOnDetail: true,
     });
     if (picked?.path) {
         const document = await workspace.openTextDocument(picked.path);
@@ -500,9 +446,9 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
     } else if (picked?.action === "targets") {
         await selectScopeSource(context, { uri, bazelTargetsOnly: true });
     } else if (picked?.action === "files") {
-        await showFilesInScope();
+        await pickScopeFile(scope.files);
     } else if (picked?.action === "bazel") {
-        await showBazelScope(channel);
+        await showBazelScope(channel, uri);
     }
 }
 

@@ -62,6 +62,13 @@ def scope_files_fn(fake_ls):
     return fake_ls.get_handler(status_mod.SCOPE_FILES_METHOD)
 
 
+@pytest.fixture
+def scope_details_fn(fake_ls):
+    """The registered trlc/scopeDetails handler."""
+    status_mod.register(fake_ls)
+    return fake_ls.get_handler(status_mod.SCOPE_DETAILS_METHOD)
+
+
 def test_explain_distinguishes_pending_selection_from_published_scope(
     fake_ls, rsl_path
 ):
@@ -71,7 +78,9 @@ def test_explain_distinguishes_pending_selection_from_published_scope(
     context = fake_ls.get_context_for_uri(uri)
     context.parse_mode = ParseMode.BAZEL
     context.result = replace(
-        context.snapshot(), bazel_owners={uri: OwnerPosition("//:old", 1, 2)}
+        context.snapshot(),
+        parse_mode=ParseMode.BAZEL,
+        bazel_owners={uri: OwnerPosition("//:old", 1, 2)},
     )
     fake_ls.bazel_discovery[uri] = OwnerDiscovery(
         "/root",
@@ -141,6 +150,20 @@ def test_reset_clears_saved_owner_outside_bazel_mode(fake_ls):
 
 
 class TestScopeStatus:
+    def test_bound_file_without_a_published_parse_is_not_parsed(
+        self, fake_ls, scope_status_fn, scope_details_fn, rsl_path
+    ):
+        uri = uri_from_file(rsl_path)
+        context = fake_ls.get_context_for_uri(uri)
+        context.result = replace(context.snapshot(), parse_mode=None)
+        params = status_mod.ScopeStatusParams(uri)
+
+        assert scope_status_fn(fake_ls, params) is None
+        assert scope_details_fn(fake_ls, params) == {
+            "status": None,
+            "files": [],
+        }
+
     def test_unbound_bazel_file_reports_source_without_a_published_owner(
         self, fake_ls, scope_status_fn
     ):
@@ -160,7 +183,7 @@ class TestScopeStatus:
     def test_returns_none_for_uri_outside_any_scope(
         self, fake_ls, scope_status_fn
     ):
-        """An unopened/unknown uri has no scope yet — client hides its item."""
+        """An unopened/unknown URI has no scope."""
         params = status_mod.ScopeStatusParams(uri="file:///not/opened.trlc")
         result = scope_status_fn(fake_ls, params)
         assert result is None
@@ -192,6 +215,7 @@ class TestScopeStatus:
         context = fake_ls.get_context_for_uri(uri)
         context.result = ParseResult(
             vsm=context.snapshot().vsm,
+            parse_mode=ParseMode.WORKSPACE,
             diagnostics={
                 uri_from_file(rsl_path): [
                     _diagnostic(DiagnosticSeverity.Error),
@@ -218,7 +242,9 @@ class TestScopeStatus:
         uri = uri_from_file(rsl_path)
         context = fake_ls.get_context_for_uri(uri)
         context.result = ParseResult(
-            vsm=SimpleNamespace(all_files={}, verify_mode=verify_mode)
+            vsm=SimpleNamespace(all_files={}, verify_mode=verify_mode),
+            parse_mode=ParseMode.WORKSPACE,
+            scope_source_origin="chosen",
         )
         fake_ls.config = replace(
             fake_ls.config,
@@ -230,7 +256,8 @@ class TestScopeStatus:
             fake_ls, status_mod.ScopeStatusParams(uri=uri_from_file(rsl_path))
         )
 
-        assert result["parseMode"] == ParseMode.DIRECTORY.value
+        assert result["parseMode"] == ParseMode.WORKSPACE.value
+        assert result["scopeSourceOrigin"] == "chosen"
         assert result["verifyMode"] is verify_mode
 
     def test_fallback_reason_is_none_when_no_fallback_happened(
@@ -251,6 +278,7 @@ class TestScopeStatus:
         context = fake_ls.get_context_for_uri(uri)
         context.result = ParseResult(
             vsm=context.snapshot().vsm,
+            parse_mode=ParseMode.BAZEL,
             fallback_reason="No TRLC targets found in Bazel query",
         )
 
@@ -283,3 +311,25 @@ class TestScopeFiles:
         result = scope_files_fn(fake_ls, params)
 
         assert result["files"] == sorted([rsl_path, trlc_path])
+
+
+def test_scope_details_uses_one_published_result(
+    fake_ls, scope_details_fn, rsl_path
+):
+    uri = uri_from_file(rsl_path)
+    context = fake_ls.get_context_for_uri(uri)
+    old = ParseResult(
+        vsm=SimpleNamespace(all_files={rsl_path: None}, verify_mode=False),
+        parse_mode=ParseMode.BAZEL,
+        bazel_owners={uri: OwnerPosition("//:old", 1, 2)},
+    )
+    new = replace(
+        old,
+        vsm=SimpleNamespace(all_files={}, verify_mode=False),
+        bazel_owners={uri: OwnerPosition("//:new", 2, 2)},
+    )
+    with patch.object(context, "snapshot", side_effect=[old, new]):
+        details = scope_details_fn(fake_ls, status_mod.ScopeStatusParams(uri))
+
+    assert details["status"]["bazelOwner"]["label"] == "//:old"
+    assert details["files"] == [rsl_path]

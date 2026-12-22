@@ -20,6 +20,7 @@
 "use strict";
 
 import type { ScopeSourceOrigin } from "./scopeSource";
+import { describeBazelOutcome, eligibleBazelTargets, type BazelScopeInfo } from "./bazelScope";
 
 /**
  * Pure formatting for the TRLC status bar item — deliberately has no
@@ -66,7 +67,7 @@ export interface StatusBarDisplay {
 const SCOPE_DETAILS_HINT = "Click the status item to inspect the scope and its files.";
 const CHANGE_SOURCE_HINT = "Run TRLC: Select Scope Source… to change how files are found.";
 
-export function scopeSourceName(mode: string): string {
+function scopeSourceName(mode: string): string {
     const sourceNames: Record<string, string> = {
         auto: "Automatic",
         bazel: "Bazel",
@@ -77,7 +78,7 @@ export function scopeSourceName(mode: string): string {
     return sourceNames[mode] ?? mode;
 }
 
-export function scopeSourceOriginName(origin: ScopeSourceOrigin | undefined): string {
+function scopeSourceOriginName(origin: ScopeSourceOrigin | undefined): string {
     if (origin === "chosen") {
         return "local workspace choice";
     }
@@ -116,6 +117,79 @@ function scopeTooltip(status: ScopeStatus): string {
     lines.push(SCOPE_DETAILS_HINT);
     lines.push(CHANGE_SOURCE_HINT);
     return lines.join("\n");
+}
+
+export interface ScopeDetailsResponse {
+    status: ScopeStatus | null;
+    files: string[];
+}
+
+export interface ScopeDetailsItem {
+    label: string;
+    detail?: string;
+    path?: string;
+    action?: "source" | "targets" | "files" | "bazel";
+}
+
+type ScopeDetailsEntry = ScopeDetailsItem | { separator: string };
+
+export function scopeDetailsEntries(
+    { status, files }: ScopeDetailsResponse,
+    bazel: BazelScopeInfo | undefined,
+    workspaceFolder: string | undefined,
+    directory: string | undefined,
+): ScopeDetailsEntry[] {
+    const entries: ScopeDetailsEntry[] = [{ separator: "Actions" }];
+    const count = eligibleBazelTargets(bazel).length;
+    if (count > 1) {
+        entries.push({ label: `Choose Bazel target… (${count} available)`, action: "targets" });
+    }
+    entries.push({ label: "Change scope source…", action: "source" }, { label: "Show Files In Scope…", action: "files" });
+    if (status?.parseMode === "bazel") {
+        entries.push({ label: "Explain Bazel scope…", action: "bazel" });
+    }
+
+    entries.push({ separator: "Scope details" }, {
+        label: status?.scopeId ? "Scope: parsed" : "Scope: not parsed",
+        detail: status
+            ? `${scopeSourceName(status.fallbackReason ? "directory" : status.parseMode)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`
+            : undefined,
+    });
+    if (status?.fallbackReason) {
+        entries.push({ label: "Directory fallback", detail: status.fallbackReason });
+    }
+    if (status?.fallbackReason || status?.parseMode === "directory") {
+        entries.push({ label: "Directory", detail: directory });
+    } else if (status?.parseMode === "bazel") {
+        entries.push({ label: "Bazel root", detail: bazel?.root ?? "Not available" });
+    } else {
+        entries.push({ label: "Workspace folder", detail: workspaceFolder ?? directory });
+    }
+    const published = status?.bazelOwner?.label;
+    if (published) {
+        entries.push({ label: "Bazel target", detail: published });
+    }
+    if (bazel?.selectedOwner && bazel.selectedOwner !== published) {
+        entries.push({ label: "Selected target (not yet published)", detail: bazel.selectedOwner });
+    }
+    if (status?.scopeId) {
+        entries.push({
+            label: `${status.fileCount} files · ${status.errorCount} errors · ${status.warningCount} warnings`,
+        });
+    }
+    if (bazel) {
+        entries.push({ label: describeBazelOutcome(bazel.outcome), detail: bazel.detail ?? undefined });
+    }
+    entries.push({ separator: `Files in scope (${files.length})` });
+    if (files.length === 0) {
+        entries.push({ label: "No files are currently published in this scope" });
+    } else {
+        entries.push(...toScopeFileItems(files).map(file => ({
+            ...file,
+            detail: file.path.toLowerCase().endsWith(".rsl") ? "Schema" : "TRLC input",
+        })));
+    }
+    return entries;
 }
 
 /** Computes the status bar text/tooltip for one (parsing, status) pair. */

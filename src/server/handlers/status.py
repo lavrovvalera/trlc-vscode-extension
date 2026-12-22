@@ -18,26 +18,20 @@
 # along with TRLC. If not, see <https://www.gnu.org/licenses/>.
 # *******************************************************************************
 
-"""Custom ``trlc/scopeStatus``/``trlc/scopeFiles`` requests: feed the
-client's status bar item.
-
-Not part of the LSP spec — the client's own status bar (parse mode +
-progress + file count, and on click, the actual file list) has no standard
-message to piggyback on, so this adds two custom request/response pairs,
-following the same ``ls``/``params`` handler shape as every standard
-``server.feature``.
-"""
+"""Custom requests for the client's scope status, files and Bazel selection."""
 
 from dataclasses import dataclass
 from typing import TypedDict
 
 from lsprotocol.types import INITIALIZE, DiagnosticSeverity, InitializeParams
 
-from ..server_config import ParseMode
+from ..parse_context import ParseResult
+from ..server_config import ParseMode, ServerConfig
 from ..server_protocol import ServerProtocol
 
 SCOPE_STATUS_METHOD = "trlc/scopeStatus"
 SCOPE_FILES_METHOD = "trlc/scopeFiles"
+SCOPE_DETAILS_METHOD = "trlc/scopeDetails"
 BAZEL_SCOPE_METHOD = "trlc/bazelScope"
 SET_BAZEL_OWNER_METHOD = "trlc/setBazelOwner"
 BAZEL_OWNER_REMOVED_METHOD = "trlc/bazelOwnerRemoved"
@@ -45,8 +39,7 @@ BAZEL_OWNER_REMOVED_METHOD = "trlc/bazelOwnerRemoved"
 
 @dataclass
 class ScopeStatusParams:
-    """Params for :data:`SCOPE_STATUS_METHOD`/:data:`SCOPE_FILES_METHOD`: the
-    client's active document."""
+    """Identify the client's active document."""
 
     uri: str
 
@@ -113,7 +106,8 @@ def _count_by_severity(diagnostics: dict, severity: DiagnosticSeverity) -> int:
     )
 
 
-def _unbound_bazel_status(ls: ServerProtocol, uri: str, config):
+def _unbound_bazel_status(ls: ServerProtocol, uri: str) -> dict | None:
+    config: ServerConfig = ls.get_config_for_uri(uri)
     if config.parse_mode != ParseMode.BAZEL or uri not in ls.fh.snapshot():
         return None
     return {
@@ -129,9 +123,45 @@ def _unbound_bazel_status(ls: ServerProtocol, uri: str, config):
     }
 
 
+def _scope_snapshot(
+    ls: ServerProtocol, uri: str
+) -> tuple[dict | None, ParseResult | None]:
+    context = ls.get_context_for_uri(uri)
+    result = context.snapshot() if context is not None else None
+    if context is None or result is None or result.parse_mode is None:
+        return _unbound_bazel_status(ls, uri), None
+
+    mode = result.parse_mode
+    owner = result.bazel_owners.get(uri)
+    if mode == ParseMode.BAZEL and not (owner or result.fallback_reason):
+        return _unbound_bazel_status(ls, uri), None
+    if mode == ParseMode.AUTO:
+        mode = ParseMode.WORKSPACE
+    status = {
+        "scopeId": context.scope_id,
+        "parseMode": (ParseMode.BAZEL if owner else mode).value,
+        "scopeSourceOrigin": result.scope_source_origin,
+        "verifyMode": result.vsm.verify_mode,
+        "fileCount": len(result.vsm.all_files),
+        "openFileCount": ls.store.open_file_count(context),
+        "errorCount": _count_by_severity(
+            result.diagnostics, DiagnosticSeverity.Error
+        ),
+        "warningCount": _count_by_severity(
+            result.diagnostics, DiagnosticSeverity.Warning
+        ),
+        "fallbackReason": result.fallback_reason,
+        "bazelOwner": (
+            {"label": owner.label, "index": owner.index, "count": owner.count}
+            if owner
+            else None
+        ),
+    }
+    return status, result
+
+
 def register(server: "ServerProtocol") -> None:
-    """Register the ``trlc/scopeStatus``/``trlc/scopeFiles`` requests on
-    *server*."""
+    """Register the scope and Bazel requests on *server*."""
 
     server.feature(INITIALIZE)(_initialize_bazel_owners)
 
@@ -198,50 +228,17 @@ def register(server: "ServerProtocol") -> None:
 
     @server.feature(SCOPE_STATUS_METHOD)
     def scope_status(ls, params: ScopeStatusParams):
-        """Return the parse status of *params.uri*'s scope, or ``None`` if
-        the uri isn't part of any active scope (e.g. not a TRLC file, or
-        not opened yet) — the client hides its status bar item in that case.
-        """
-        context = ls.get_context_for_uri(params.uri)
-        config = ls.get_config_for_uri(params.uri)
-        if context is None:
-            return _unbound_bazel_status(ls, params.uri, config)
+        """Return the lightweight status for the active editor."""
+        status, _ = _scope_snapshot(ls, params.uri)
+        return status
 
-        # Verification and diagnostics must describe the same parse.
-        result = context.snapshot()
-        owner = result.bazel_owners.get(params.uri)
-        if context.parse_mode == ParseMode.BAZEL and not (
-            owner or result.fallback_reason
-        ):
-            return _unbound_bazel_status(ls, params.uri, config)
-
-        mode = result.parse_mode or config.parse_mode
-        if mode == ParseMode.AUTO:
-            mode = ParseMode.WORKSPACE
+    @server.feature(SCOPE_DETAILS_METHOD)
+    def scope_details(ls, params: ScopeStatusParams):
+        """Read status and files from the same published parse."""
+        status, result = _scope_snapshot(ls, params.uri)
         return {
-            "scopeId": context.scope_id,
-            "parseMode": (ParseMode.BAZEL.value if owner else mode.value),
-            "scopeSourceOrigin": result.scope_source_origin
-            or config.scope_source_origin,
-            "verifyMode": result.vsm.verify_mode,
-            "fileCount": len(result.vsm.all_files),
-            "openFileCount": ls.store.open_file_count(context),
-            "errorCount": _count_by_severity(
-                result.diagnostics, DiagnosticSeverity.Error
-            ),
-            "warningCount": _count_by_severity(
-                result.diagnostics, DiagnosticSeverity.Warning
-            ),
-            "fallbackReason": result.fallback_reason,
-            "bazelOwner": (
-                {
-                    "label": owner.label,
-                    "index": owner.index,
-                    "count": owner.count,
-                }
-                if owner
-                else None
-            ),
+            "status": status,
+            "files": sorted(result.vsm.all_files) if result else [],
         }
 
     @server.feature(SCOPE_FILES_METHOD)

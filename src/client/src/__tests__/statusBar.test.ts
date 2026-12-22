@@ -23,7 +23,7 @@ import * as assert from "assert";
 import type { Memento } from "vscode";
 
 import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazelOwners } from "../bazelScope";
-import { formatStatusBarDisplay, ScopeStatus, toScopeFileItems } from "../statusBarFormat";
+import { formatStatusBarDisplay, scopeDetailsEntries, ScopeStatus, toScopeFileItems, type ScopeDetailsItem } from "../statusBarFormat";
 import {
     applyScopeSource,
     bazelTargetEntries,
@@ -145,6 +145,32 @@ describe("scope source picker", () => {
         assert.ok(entries.every(entry => "separator" in entry || entry.action.type === "owner"));
     });
 
+    it("shows the target action ahead of files and distinguishes published and pending targets", () => {
+        const entries = scopeDetailsEntries({
+            status: status({
+                parseMode: "bazel", bazelOwner: { index: 1, count: 2, label: "//pkg:a" },
+            }),
+            files: ["/ws/pkg/model.rsl"],
+        }, { ...bazel, selectedOwner: "//pkg:b" }, "/ws", "/ws/pkg");
+
+        assert.deepStrictEqual(entries[1], { label: "Choose Bazel target… (2 available)", action: "targets" });
+        const rows = entries.filter((entry): entry is ScopeDetailsItem => !("separator" in entry));
+        assert.strictEqual(rows.find(entry => entry.label === "Bazel target")?.detail, "//pkg:a");
+        assert.strictEqual(rows.find(entry => entry.label === "Selected target (not yet published)")?.detail, "//pkg:b");
+        assert.strictEqual(rows.find(entry => entry.path)?.detail, "Schema");
+    });
+
+    it("shows the actual directory on fallback without calling it a Bazel root", () => {
+        const entries = scopeDetailsEntries({
+            status: status({ parseMode: "bazel", fallbackReason: "No Bazel workspace found" }),
+            files: [],
+        }, undefined, "/ws", "/ws/pkg");
+        const rows = entries.filter((entry): entry is ScopeDetailsItem => !("separator" in entry));
+        assert.strictEqual(rows.find(entry => entry.label === "Directory")?.detail, "/ws/pkg");
+        assert.strictEqual(rows.find(entry => entry.label === "Directory fallback")?.detail, "No Bazel workspace found");
+        assert.ok(!rows.some(entry => entry.label === "Bazel root" || entry.action === "targets"));
+    });
+
     it("stores choices per folder and owners per file, and Reset restores automatic", async () => {
         const state = workspaceState();
         const context = { candidates: ["bazel" as const], setting: undefined };
@@ -263,7 +289,7 @@ describe("formatStatusBarDisplay", () => {
                 ],
             });
             assert.match(result, /Partial Bazel query result/);
-            assert.match(result, /Published owner: \/\/:old/);
+            assert.match(result, /Published target: \/\/:old/);
             assert.match(result, /Eligible: \/\/:new \(_impl, macro wrapper; 2 parse files\)/);
             assert.match(result, /Excluded: \/\/:group \(filegroup; Generic\)/);
         });

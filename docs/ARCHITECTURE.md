@@ -758,6 +758,7 @@ the server, independent of the grammar.
 | `textDocument/codeAction` | `code_actions.py` | Quick fixes for TRLC diagnostics |
 | `trlc/scopeStatus` | `status.py` | Custom request: scope up-to-date status for the status bar |
 | `trlc/scopeFiles` | `status.py` | Custom request: files in the active file's scope |
+| `trlc/scopeDetails` | `status.py` | Custom request: status and files from the same published parse |
 | `extension.parseAll` command | `lifecycle.py` | Forces full reparse of all contexts |
 
 Key handler pattern:

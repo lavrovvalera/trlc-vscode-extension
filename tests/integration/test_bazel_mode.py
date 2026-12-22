@@ -54,6 +54,7 @@ from python.runfiles import Runfiles  # pylint: disable=import-error
 
 from server.handlers.status import (
     BAZEL_SCOPE_METHOD,
+    SCOPE_DETAILS_METHOD,
     SCOPE_FILES_METHOD,
     SCOPE_STATUS_METHOD,
     SET_BAZEL_OWNER_METHOD,
@@ -290,6 +291,10 @@ async def _assert_published_scope(client, workspace, uri, position, has_extra):
     scope = await _request(client, SCOPE_STATUS_METHOD, uri)
     assert (scope.bazelOwner.index, scope.bazelOwner.count) == position
     assert scope.fallbackReason is None
+    details = await _request(client, SCOPE_DETAILS_METHOD, uri)
+    assert details.status.bazelOwner.label == scope.bazelOwner.label
+    assert details.status.fileCount == len(expected)
+    assert {normalize_fs_path(path) for path in details.files} == expected
 
 
 async def test_same_label_in_sibling_bazel_roots_stays_isolated(
