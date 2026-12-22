@@ -17,6 +17,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
   setting is now a deprecated optional strict filter.
 - Complete missing local and inherited record fields with assignment snippets.
 - Show declared types, optionality, and schema documentation on field hover.
+- Show record names, types, descriptions, and populated fields in formatted
+  hover previews on record declarations and references.
 - Added native workspace symbol search for TRLC records by name or qualified name.
 - Added native Outline, breadcrumbs, and Go to Symbol for TRLC records and
   sections and RSL declarations.
