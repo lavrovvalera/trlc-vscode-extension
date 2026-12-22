@@ -107,7 +107,7 @@ function scopeTooltip(status: ScopeStatus | null, parsing: boolean): string {
             ? "$(circle-slash) **Not parsed** — no TRLC parse scope has been published for this file yet."
             : status.fallbackReason
                 ? "$(warning) **Parsed with a fallback**"
-                : "$(check) **Parse scope published** — TRLC errors are listed in Problems.";
+                : "$(check) **Parse scope published**";
     const lines = [`**TRLC** · ${headline}`, ""];
     if (status) {
         const source = status.fallbackReason ? "directory" : status.parseMode;
@@ -120,7 +120,8 @@ function scopeTooltip(status: ScopeStatus | null, parsing: boolean): string {
         if (status.scopeId) {
             facts.push(
                 ["Files", `${status.fileCount} (${status.openFileCount} open)`],
-                ["Diagnostics", `${plural(status.errorCount, "error")} · ${plural(status.warningCount, "warning")}`],
+                ["Diagnostics", `${plural(status.errorCount, "error")} · ${plural(status.warningCount, "warning")}`
+                    + " — listed in Problems"],
                 ["Verify (CVC5)", status.verifyMode ? "on" : "off"],
             );
         }
@@ -147,6 +148,10 @@ export interface ScopeDetailsItem {
 }
 
 type ScopeDetailsEntry = ScopeDetailsItem | { separator: string };
+
+/** A blank row before a group heading: the QuickPick API has no spacing
+ * option. It has no label, so it disappears as soon as the user filters. */
+const SPACER: ScopeDetailsItem = { label: "" };
 
 /** Builds the click view: a short scope summary, then actions, then files.
  * Summary rows put their value on the same line (`description`) so the
@@ -195,7 +200,7 @@ export function scopeDetailsEntries(
         });
     }
 
-    entries.push({ separator: "Actions" });
+    entries.push(SPACER, { separator: "Actions" });
     const count = eligibleBazelTargets(bazel).length;
     if (count > 1) {
         entries.push({ label: `$(target) Choose Bazel target… (${count} available)`, action: "targets" });
@@ -208,7 +213,7 @@ export function scopeDetailsEntries(
         entries.push({ label: "$(info) Explain Bazel scope…", action: "bazel" });
     }
 
-    entries.push({ separator: `Files in scope (${files.length})` });
+    entries.push(SPACER, { separator: `Files in scope (${files.length})` });
     if (files.length === 0) {
         entries.push({ label: "No files are currently published in this scope" });
     } else {

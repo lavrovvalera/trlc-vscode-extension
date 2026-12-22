@@ -170,6 +170,11 @@ describe("scope source picker", () => {
             entries.filter(entry => "separator" in entry),
             [{ separator: "Scope" }, { separator: "Actions" }, { separator: "Files in scope (2)" }],
         );
+        const groupStarts = entries.flatMap((entry, index) => "separator" in entry && index > 0 ? [index] : []);
+        assert.ok(groupStarts.every(index => {
+            const previous = entries[index - 1];
+            return !("separator" in previous) && previous.label === "" && !previous.action && !previous.path;
+        }));
         const rows = entries.filter((entry): entry is ScopeDetailsItem => !("separator" in entry));
         const value = (label: string) => rows.find(entry => entry.label.endsWith(label))?.description;
         assert.strictEqual(value(" Bazel target"), "//pkg:a");
@@ -358,7 +363,8 @@ describe("formatStatusBarDisplay", () => {
         assert.match(display.tooltip, /^\*\*TRLC\*\* · \$\(check\) \*\*Parse scope published\*\*/);
         assert.match(display.tooltip, /\*\*Source:\*\* Bazel · /);
         assert.match(display.tooltip, /\*\*Files:\*\* 3 \(1 open\)  \n/);
-        assert.match(display.tooltip, /\*\*Diagnostics:\*\* 1 error · 2 warnings/);
+        assert.match(display.tooltip, /\*\*Diagnostics:\*\* 1 error · 2 warnings — listed in Problems/);
+        assert.doesNotMatch(display.tooltip.split("\n")[0], /Problems/);
         assert.match(display.tooltip, /\*\*Verify \(CVC5\):\*\* off/);
         assert.match(display.tooltip, /\[\$\(list-unordered\) Scope details\]\(command:extension\.showTrlcScopeDetails\)/);
         assert.match(display.tooltip, /\(command:extension\.selectTrlcScopeSource\)/);
