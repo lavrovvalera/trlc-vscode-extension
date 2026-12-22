@@ -520,7 +520,9 @@ class TestHoverOnRecordObject:
             in result.contents.value
         )
         assert r"1\. \[label\](command:example)" in result.contents.value
-        assert r"| `summary` | `` left \| `right` `` |" in result.contents.value
+        assert (
+            r"| `summary` | `` left \| `right` `` |" in result.contents.value
+        )
 
     def test_field_count_and_value_are_bounded(self, req_ls, monkeypatch):
         ls, trlc_file = req_ls

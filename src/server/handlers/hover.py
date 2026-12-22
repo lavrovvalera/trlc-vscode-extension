@@ -192,8 +192,8 @@ def _record_object_contents(
         for name, value in fields[:_MAX_FIELD_COUNT]:
             field_value = " ".join(_field_value_text(value).split()) or '""'
             if markdown:
-                cell = _inline_code(field_value).replace("|", r"\|")
-                lines.append(f"| {_inline_code(name)} | {cell} |")
+                field_value = _inline_code(field_value).replace("|", r"\|")
+                lines.append(f"| {_inline_code(name)} | {field_value} |")
             else:
                 lines.append(f"- {name}: {field_value}")
         if len(fields) > _MAX_FIELD_COUNT:
