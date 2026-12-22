@@ -535,3 +535,26 @@ class TestGetFilesForContextClosure:
                 match="Bazel target no longer exists: //pkg:nothing",
             ):
                 manager.files_for_target("//pkg:nothing")
+
+
+def test_canonical_labels_are_invalidated_like_plain_labels(tmp_path):
+    """Bazel may print main-repository labels as ``@@//pkg:name``; BUILD
+    invalidation must still match them."""
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    for package in ("own", "dependency"):
+        (tmp_path / package).mkdir()
+        (tmp_path / package / "BUILD.bazel").touch()
+    with patch.object(
+        client,
+        "run_deps_query_xml",
+        side_effect=lambda label: BazelQueryResult(
+            f'<query><rule name="{label}"/>'
+            '<rule name="@@//dependency:schema"/></query>'
+        ),
+    ) as deps:
+        for build in ("own", "dependency"):
+            manager.files_for_target("@@//own:a")
+            manager.invalidate(str(tmp_path / build / "BUILD.bazel"))
+        manager.files_for_target("@@//own:a")
+    assert deps.call_count == 3

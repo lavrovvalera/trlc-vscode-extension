@@ -284,6 +284,37 @@ class TestRunBazel:
         assert "ERROR: a package failed to load" in query.warning
         assert "INFO: loading" not in query.warning
 
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "ERROR: Skipping '//pkg:new.trlc': no such target "
+            "'//pkg:new.trlc': target 'new.trlc' not declared\n",
+            "ERROR: Skipping '@@//pkg:new.trlc': no such target\n"
+            "ERROR: no such target '@@//pkg:new.trlc': not declared\n",
+        ],
+        ids=["bazel-8-wording", "canonical-label-two-lines"],
+    )
+    def test_undeclared_source_is_no_owner_not_a_partial_result(
+        self, tmp_path, stderr
+    ):
+        client = self._client(tmp_path)
+        result = MagicMock(returncode=3, stdout="<query/>", stderr=stderr)
+        with patch("server.bazel.subprocess.run", return_value=result):
+            assert client.direct_owners("//pkg:new.trlc") == ([], None)
+
+    def test_unrelated_error_keeps_the_partial_owner_result(self, tmp_path):
+        client = self._client(tmp_path)
+        result = MagicMock(
+            returncode=3,
+            stdout="<query/>",
+            stderr="ERROR: Skipping '//pkg:new.trlc': no such target\n"
+            "ERROR: package '//other' failed to load\n",
+        )
+        with patch("server.bazel.subprocess.run", return_value=result):
+            owners, warning = client.direct_owners("//pkg:new.trlc")
+        assert owners == []
+        assert "//other" in warning
+
 
 # pylint: disable-next=too-few-public-methods  # single test for build_target_manager's config wiring
 class TestBuildContextManager:

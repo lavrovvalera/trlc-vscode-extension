@@ -198,7 +198,9 @@ class TrlcLanguageServer(LanguageServer):
         label = self._resolve_bazel_target(uri)
         discovery = self.bazel_discovery.get(uri)
         if label and discovery and discovery.root:
-            return f"{label}\n{normalize_fs_path(discovery.root)}"
+            return BazelScopeStrategy.scope_segment(
+                label, normalize_fs_path(discovery.root)
+            )
         return label
 
     def _resolve_bazel_target(self, uri: str) -> Optional[str]:

@@ -330,9 +330,8 @@ class BazelClient:
         result = self._run_bazel_query_xml(
             f'same_pkg_direct_rdeps("{file_label}")'
         )
-        errors = (result.partial_error or "").splitlines()
-        if len(errors) == 1 and errors[0].startswith(
-            f"ERROR: Skipping '{file_label}': no such target "
+        if result.partial_error and _only_missing_source(
+            result.partial_error, file_label
         ):
             return [], None
         return (
@@ -413,6 +412,25 @@ class BazelClient:
             ]
             partial_error = "\n".join(errors) or stderr or "no error text"
         return BazelQueryResult(result.stdout, partial_error)
+
+
+def _only_missing_source(partial_error: str, file_label: str) -> bool:
+    """True if every reported error just says *file_label* is not declared.
+
+    Matched on the label (in any main-repository spelling) and the stable
+    "no such target" phrase rather than the full message, whose wording
+    differs between Bazel versions.
+    """
+    package_and_name = file_label[2:]
+    errors = [line for line in partial_error.splitlines() if line.strip()]
+    return bool(errors) and all(
+        "no such target" in line
+        and any(
+            f"'{prefix}{package_and_name}'" in line
+            for prefix in ("//", "@//", "@@//")
+        )
+        for line in errors
+    )
 
 
 def normalize_main_label(label: str) -> str:
@@ -503,7 +521,7 @@ def _parse_xml_closure(
 
     paths: Dict[str, str] = {}
     packages = frozenset(
-        name.split(":", 1)[0]
+        normalize_main_label(name).split(":", 1)[0]
         for elem in (() if root is None else root)
         if (name := elem.get("name", "")).startswith(("//", "@//", "@@//"))
     )
@@ -693,7 +711,7 @@ class BazelTargetManager:
         self._owners.invalidate(source_under_package)
         self._closures.invalidate(
             lambda label, result: (
-                label.split(":", 1)[0] == package
+                normalize_main_label(label).split(":", 1)[0] == package
                 or result is None
                 or result.warning is not None
                 or package in result.packages

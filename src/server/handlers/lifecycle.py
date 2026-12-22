@@ -96,7 +96,17 @@ def _warn_invalid_patterns(ls, config: ServerConfig) -> None:
 
 
 def _warn_invalid_rule_classes(ls, config: ServerConfig) -> None:
-    """Warn about invalid identifiers in the deprecated strict filter."""
+    """Warn about invalid identifiers in the deprecated strict filter, and
+    when the filter is set but allows no class (every owner is excluded)."""
+    if config.bazel_rule_classes == ():
+        ls.window_show_message(
+            ShowMessageParams(
+                type=MessageType.Warning,
+                message="TRLC: bazel.ruleClasses allows no valid rule class, "
+                "so every Bazel owner is excluded; remove the setting to "
+                "discover owners automatically.",
+            )
+        )
     if not config.invalid_rule_classes:
         return
     noun = (

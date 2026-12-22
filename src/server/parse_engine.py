@@ -423,7 +423,12 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         strategy = get_scope_strategy(config.parse_mode)
         if isinstance(strategy, BazelScopeStrategy):
             discovery = getattr(ls, "bazel_discovery", {}).get(sample_uri)
-            if discovery and (closure := discovery.selected_closure()):
+            if (
+                discovery
+                and discovery.selected
+                == strategy.target_label_from_scope_id(scope_id)
+                and (closure := discovery.selected_closure())
+            ):
                 strategy.register_closure(vsm, ls, closure.files)
                 return vmh, vsm, None, config
         scope_root = strategy.scope_root(scope_id, sample_uri)

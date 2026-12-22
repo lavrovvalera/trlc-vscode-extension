@@ -70,6 +70,7 @@ from server.file_handler import File_Handler
 from server.handlers import lifecycle as lifecycle_mod
 from server.language_server import TrlcLanguageServer
 from server.parse_engine import ParseEngine
+from server.scope_strategies import BazelScopeStrategy
 from server.server_config import ParseMode, ServerConfig
 from server.token_utils import folder_for_uri
 
@@ -415,6 +416,23 @@ class TestDidOpen:
         warnings = [m for m in server._msgs if "[unterminated" in m.message]
         assert len(warnings) == 1
 
+    @pytest.mark.parametrize("rule_classes", [[], ["not-an-identifier"]])
+    def test_rule_class_filter_that_allows_nothing_warns(
+        self, server, handlers, rule_classes
+    ):
+        """An empty (or all-invalid) deprecated strict filter excludes every
+        Bazel owner, which is never what a user wants silently."""
+        server._configuration_response = [
+            {"bazel": {"ruleClasses": rule_classes}}
+        ]
+        uri = f"{FOLDER_URI}/a.rsl"
+        server.workspace = _make_workspace({uri: ""})
+        _run(handlers["did_open"](server, _open_params(uri)))
+        warnings = [
+            m for m in server._msgs if "every Bazel owner" in m.message
+        ]
+        assert len(warnings) == 1
+
 
 # pylint: disable-next=too-few-public-methods  # minimal data-holder stand-in; __init__ + window_log_message is the only interface needed
 class _FakeLsForLogging:
@@ -566,7 +584,7 @@ def test_rule_class_change_rebinds_previously_unowned_file(
             )
         )
     scope = server.store.scope_id_for_uri(uri)
-    assert scope.partition("\n")[0] == f"{folder_uri}:://:owner"
+    assert scope.partition(BazelScopeStrategy.ROOT_SEPARATOR)[0] == f"{folder_uri}:://:owner"
     assert manager.call_count == 2
 
 
@@ -609,7 +627,7 @@ def test_graph_refresh_rebinds_open_file_after_addition_and_rename(
                     server, _watched_change(f"{folder_uri}/{graph_file}")
                 )
             assert (
-                server.store.scope_id_for_uri(uri).partition("\n")[0]
+                server.store.scope_id_for_uri(uri).partition(BazelScopeStrategy.ROOT_SEPARATOR)[0]
                 == f"{folder_uri}::{target}"
             )
             assert server.store.get_context(previous) is None

@@ -156,7 +156,7 @@
                         "type": "string"
                     },
                     "default": null,
-                    "description": "Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner.",
+                    "description": "Optional strict allowlist of Bazel owner rule classes. Null enables automatic discovery; an empty list excludes every owner and shows a warning.",
                     "deprecationMessage": "Remove this setting to discover eligible Bazel owners automatically."
                 },
                 "trlcServer.bazel.ignoredOwnerClasses": {

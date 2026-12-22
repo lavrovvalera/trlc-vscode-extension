@@ -388,8 +388,17 @@ class BazelScopeStrategy:
         except OSError:
             pass
 
-    @staticmethod
-    def target_label_from_scope_id(scope_id: str) -> Optional[str]:
+    #: Separates a scope's target label from its Bazel root. Bazel labels
+    #: never contain spaces, so the first occurrence always ends the label.
+    ROOT_SEPARATOR = " @ "
+
+    @classmethod
+    def scope_segment(cls, label: str, root: Optional[str]) -> str:
+        """Encode an owning target and, if known, its Bazel root."""
+        return f"{label}{cls.ROOT_SEPARATOR}{root}" if root else label
+
+    @classmethod
+    def target_label_from_scope_id(cls, scope_id: str) -> Optional[str]:
         """Recover the Bazel target label this scope was resolved to, if any.
 
         An owning target's segment starts with the label, followed by the
@@ -397,7 +406,7 @@ class BazelScopeStrategy:
         """
         _folder_uri, segment = decode_scope_id(scope_id)
         if segment and segment.startswith("//"):
-            return segment.partition("\n")[0]
+            return segment.partition(cls.ROOT_SEPARATOR)[0]
         return None
 
     @staticmethod
