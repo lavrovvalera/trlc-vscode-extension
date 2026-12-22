@@ -26,6 +26,7 @@ import { formatBazelScope, removeMissingBazelOwner, storeBazelOwner, storedBazel
 import { formatStatusBarDisplay, ScopeStatus, toScopeFileItems } from "../statusBarFormat";
 import {
     applyScopeSource,
+    bazelTargetEntries,
     detectScopeSources,
     localScopeSource,
     scopeConfiguration,
@@ -123,16 +124,25 @@ describe("scope source picker", () => {
         assert.match((entries[0] as { description: string }).description, /Bazel workspace detected/);
     });
 
-    it("lists eligible owners with the default marked and file counts", () => {
+    it("lists eligible targets with the default marked and file counts", () => {
         const entries = scopeSourceEntries({
             candidates: ["bazel"], setting: undefined, choice: { mode: "bazel", origin: "auto" }, bazel,
             ownerOverride: undefined,
         }).filter(entry => !("separator" in entry) && entry.action.type === "owner");
         assert.deepStrictEqual(entries.map(entry => "action" in entry && [entry.label, entry.detail, entry.action]), [
-            ["//pkg:a", "Default owner · Current parsed scope", { type: "owner", label: null }],
+            ["//pkg:a", "Default target · Current parsed scope", { type: "owner", label: null }],
             ["//pkg:b", undefined, { type: "owner", label: "//pkg:b" }],
         ]);
         assert.match((entries[1] as { description: string }).description, /2 parse files/);
+    });
+
+    it("offers a target-only picker without mixing in scope source choices", () => {
+        const entries = bazelTargetEntries(scopeSourceEntries({
+            candidates: ["bazel"], setting: undefined, choice: { mode: "bazel", origin: "auto" }, bazel,
+            ownerOverride: undefined,
+        }));
+        assert.deepStrictEqual(labels(entries), ["-- Bazel targets", "//pkg:a", "//pkg:b"]);
+        assert.ok(entries.every(entry => "separator" in entry || entry.action.type === "owner"));
     });
 
     it("stores choices per folder and owners per file, and Reset restores automatic", async () => {
@@ -191,20 +201,20 @@ function status(overrides: Partial<ScopeStatus> = {}): ScopeStatus {
 }
 
 describe("formatStatusBarDisplay", () => {
-    it("keeps the status text compact and shows the published owner position", () => {
+    it("keeps the status text compact and identifies the published Bazel target in the tooltip", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
             parseMode: "bazel", scopeSourceOrigin: "auto", bazelOwner: { index: 1, count: 2, label: "//pkg:owner" },
         }));
-        assert.strictEqual(display.text, "$(check) TRLC 1/2");
+        assert.strictEqual(display.text, "$(check) TRLC");
         assert.match(display.tooltip, /Scope source: Bazel · automatic detection/);
-        assert.match(display.tooltip, /Bazel owner: \/\/pkg:owner/);
+        assert.match(display.tooltip, /Bazel target: \/\/pkg:owner/);
     });
-    it("hides the owner position when discovery found only one owner", () => {
+    it("keeps the status text unchanged when Bazel has only one eligible target", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
             parseMode: "bazel", bazelOwner: { index: 1, count: 1, label: "//pkg:only" },
         }));
         assert.strictEqual(display.text, "$(check) TRLC");
-        assert.match(display.tooltip, /\/\/pkg:only/);
+        assert.match(display.tooltip, /Bazel target: \/\/pkg:only/);
     });
     it("shows a spinner and percentage while parsing", () => {
         const display = formatStatusBarDisplay({ active: true, percentage: 42 }, null);

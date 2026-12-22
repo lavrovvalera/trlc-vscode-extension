@@ -106,7 +106,7 @@ function scopeTooltip(status: ScopeStatus): string {
     }
     if (status.bazelOwner) {
         lines.push(
-            `Bazel owner: ${status.bazelOwner.label} (owner ${status.bazelOwner.index} of ${status.bazelOwner.count})`
+            `Bazel target: ${status.bazelOwner.label}`
         );
     }
     lines.push(
@@ -149,11 +149,8 @@ export function formatStatusBarDisplay(
             tooltip: scopeTooltip(status),
         };
     }
-    const ownerPosition = status.bazelOwner && status.bazelOwner.count > 1
-        ? ` ${status.bazelOwner.index}/${status.bazelOwner.count}`
-        : "";
     return {
-        text: `$(check) TRLC${ownerPosition}`,
+        text: "$(check) TRLC",
         tooltip: scopeTooltip(status),
     };
 }

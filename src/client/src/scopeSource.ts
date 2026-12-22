@@ -153,7 +153,7 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
             label: owner.label,
             description: describeOwner(owner),
             detail: [
-                index === 0 ? "Default owner" : undefined,
+                index === 0 ? "Default target" : undefined,
                 owner.label === context.bazel?.publishedOwner ? "Current parsed scope" : undefined,
             ].filter(Boolean).join(" · ") || undefined,
             picked: owner.label === (context.ownerOverride ?? context.bazel?.publishedOwner),
@@ -177,6 +177,11 @@ export function scopeSourceEntries(context: ScopeSourceContext): ScopeSourceEntr
         action: { type: "reset" },
     });
     return entries;
+}
+
+export function bazelTargetEntries(entries: ScopeSourceEntry[]): ScopeSourceEntry[] {
+    const targets = entries.filter(entry => !("separator" in entry) && entry.action.type === "owner");
+    return targets.length ? [{ separator: "Bazel targets" }, ...targets] : [];
 }
 
 export interface AppliedScopeSource {

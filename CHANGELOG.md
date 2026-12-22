@@ -24,7 +24,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 - Added native whole-document formatting for `.trlc` files, preserving comments
   and multiline strings.
 - Keep the status bar compact: show whether a parse scope was published, and
-  open scope details, selected owners, and schema files on click.
+  open scope details, selected Bazel targets, and schema files on click.
+  The details view offers a direct target picker when several targets qualify.
 
 ### Bug Fixes
 

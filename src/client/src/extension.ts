@@ -49,6 +49,7 @@ import { ScopeStatus, TrlcStatusBarItem } from "./statusBar";
 import { scopeSourceName, scopeSourceOriginName, toScopeFileItems } from "./statusBarFormat";
 import {
     applyScopeSource,
+    bazelTargetEntries,
     detectScopeSources,
     explicitScopeMode,
     localScopeSource,
@@ -268,12 +269,16 @@ async function showBazelScope(channel: LogOutputChannel): Promise<void> {
     }
 }
 
-async function pickScopeSource(folderName: string, entries: ScopeSourceEntry[]): Promise<ScopeSourceAction | undefined> {
+async function pickScopeSource(
+    folderName: string,
+    entries: ScopeSourceEntry[],
+    placeHolder = `TRLC: Scope source for ${folderName}`,
+): Promise<ScopeSourceAction | undefined> {
     const items = entries.map(entry => "separator" in entry
         ? { label: entry.separator, kind: QuickPickItemKind.Separator }
         : { ...entry, label: entry.picked ? `$(check) ${entry.label}` : entry.label });
     const picked = await window.showQuickPick(items, {
-        placeHolder: `TRLC: Scope source for ${folderName}`,
+        placeHolder,
     });
     return picked && "action" in picked ? picked.action : undefined;
 }
@@ -282,6 +287,7 @@ async function pickScopeSource(folderName: string, entries: ScopeSourceEntry[]):
 interface ScopeSourceArgs {
     uri?: string;
     action?: ScopeSourceAction;
+    bazelTargetsOnly?: boolean;
 }
 
 async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceArgs): Promise<void> {
@@ -311,7 +317,15 @@ async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceAr
         bazel,
         ownerOverride: storedBazelOwners(state)[uri],
     };
-    const action = args?.action ?? await pickScopeSource(folder.name, scopeSourceEntries(sourceContext));
+    const entries = scopeSourceEntries(sourceContext);
+    const pickerEntries = args?.bazelTargetsOnly
+        ? bazelTargetEntries(entries)
+        : entries;
+    const action = args?.action ?? await pickScopeSource(
+        folder.name,
+        pickerEntries,
+        args?.bazelTargetsOnly ? "Choose a Bazel target" : undefined,
+    );
     if (!action) {
         return;
     }
@@ -328,10 +342,10 @@ async function selectScopeSource(context: ExtensionContext, args?: ScopeSourceAr
                 try {
                     await storeBazelOwner(state, uri, previousOwner);
                 } catch (persistenceError) {
-                    void window.showWarningMessage(`TRLC: Could not restore the previous Bazel owner: ${persistenceError}`);
+                    void window.showWarningMessage(`TRLC: Could not restore the previous Bazel target: ${persistenceError}`);
                 }
             }
-            void window.showWarningMessage(`TRLC: Could not change the Bazel owner: ${error}`);
+            void window.showWarningMessage(`TRLC: Could not change the Bazel target: ${error}`);
         }
     }
     if (applied.configChanged) {
@@ -377,7 +391,7 @@ async function showFilesInScope(): Promise<void> {
 }
 
 interface ScopeDetailsItem extends QuickPickItem {
-    action?: "source" | "files" | "bazel";
+    action?: "source" | "targets" | "files" | "bazel";
     path?: string;
 }
 
@@ -433,7 +447,7 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
     ];
     if (status?.bazelOwner || bazel?.selectedOwner || bazel?.publishedOwner) {
         items.push({
-            label: `Bazel owner: ${status?.bazelOwner?.label ?? bazel?.publishedOwner ?? bazel?.selectedOwner ?? ""}`,
+            label: `Bazel target: ${status?.bazelOwner?.label ?? bazel?.publishedOwner ?? bazel?.selectedOwner ?? ""}`,
             kind: QuickPickItemKind.Separator,
         });
     }
@@ -461,10 +475,14 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
         })));
     }
     items.push({ label: "Actions", kind: QuickPickItemKind.Separator });
-    items.push(
-        { label: "Change scope source…", action: "source" },
-        { label: "Show Files In Scope…", action: "files" },
-    );
+    const eligibleTargetCount = bazel?.owners.filter(owner => owner.exclusion === null).length ?? 0;
+    if (status?.parseMode === "bazel" && eligibleTargetCount > 1) {
+        items.push({
+            label: `Choose Bazel target… (${eligibleTargetCount} available)`,
+            action: "targets",
+        });
+    }
+    items.push({ label: "Change scope source…", action: "source" }, { label: "Show Files In Scope…", action: "files" });
     if (status?.parseMode === "bazel") {
         items.push({ label: "Explain Bazel scope…", action: "bazel" });
     }
@@ -479,6 +497,8 @@ async function showScopeDetails(context: ExtensionContext, channel: LogOutputCha
         await window.showTextDocument(document);
     } else if (picked?.action === "source") {
         await selectScopeSource(context, { uri });
+    } else if (picked?.action === "targets") {
+        await selectScopeSource(context, { uri, bazelTargetsOnly: true });
     } else if (picked?.action === "files") {
         await showFilesInScope();
     } else if (picked?.action === "bazel") {
@@ -598,7 +618,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         BAZEL_OWNER_REMOVED_METHOD,
         ({ uri, label }: { uri: string; label: string }) => {
             void removeMissingBazelOwner(context.workspaceState, uri, label).catch(error => {
-                logger.error(`TRLC: Could not forget the deleted Bazel owner: ${error}`, { notify: true });
+                logger.error(`TRLC: Could not forget the deleted Bazel target: ${error}`, { notify: true });
             });
         }
     ));
