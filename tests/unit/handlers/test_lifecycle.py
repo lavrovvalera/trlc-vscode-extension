@@ -787,6 +787,19 @@ class TestWatchedFilesChange:
         ) in server._events
         assert ("reparse_files", None, None) not in server._events
 
+    @pytest.mark.parametrize(
+        "change_type", [FileChangeType.Created, FileChangeType.Deleted]
+    )
+    def test_created_or_deleted_source_invalidates_its_package(
+        self, server, handlers, change_type
+    ):
+        """A glob() owner lists a different file set after a source file is
+        created or deleted, so its package's cached closures are stale."""
+        uri = f"{FOLDER_URI}/pkg/new.trlc"
+        handlers["watched_files"](server, _watched_change(uri, change_type))
+        assert ("bazel_source", uri, None) in server._events
+        assert ("reparse_files", None, None) not in server._events
+
 
 # pylint: disable-next=too-few-public-methods  # single test for this command; keeps cmd tests grouped
 class TestCmdParseAll:

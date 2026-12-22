@@ -300,6 +300,34 @@ def test_build_invalidation_keeps_unrelated_caches(tmp_path):
         ]
 
 
+def test_created_source_invalidates_cached_closures_of_its_package(tmp_path):
+    """A glob() owner's closure gains a newly created file only after its
+    package is invalidated; other packages keep their cached results."""
+    client = BazelClient(str(tmp_path))
+    manager = BazelTargetManager(client, str(tmp_path))
+    for package in ("own", "own/sub", "unrelated"):
+        (tmp_path / package).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "own/BUILD.bazel").touch()
+    (tmp_path / "unrelated/BUILD.bazel").touch()
+    with patch.object(
+        client,
+        "run_deps_query_xml",
+        side_effect=lambda label: BazelQueryResult(
+            f'<query><rule name="{label}"/></query>'
+        ),
+    ) as deps:
+        for label in ("//own:a", "//unrelated:a"):
+            manager.files_for_target(label)
+        manager.invalidate_source(str(tmp_path / "own/sub/new.trlc"))
+        for label in ("//own:a", "//unrelated:a"):
+            manager.files_for_target(label)
+    assert [call.args[0] for call in deps.call_args_list] == [
+        "//own:a",
+        "//unrelated:a",
+        "//own:a",
+    ]
+
+
 def test_invalidated_inflight_closure_is_never_returned(tmp_path):
     client = BazelClient(str(tmp_path))
     manager = BazelTargetManager(client, str(tmp_path))

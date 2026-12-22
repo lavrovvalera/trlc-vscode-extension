@@ -247,6 +247,9 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             elif action == "bazel_build":
                 self._ls.bazel_cache.invalidate_build(path_from_uri(uri))
                 refresh = refresh or action
+            elif action == "bazel_source":
+                self._ls.bazel_cache.invalidate_source(path_from_uri(uri))
+                refresh = refresh or action
             elif action == "bazel_owner":
                 if content is None:
                     self._ls.bazel_selections.pop(uri, None)

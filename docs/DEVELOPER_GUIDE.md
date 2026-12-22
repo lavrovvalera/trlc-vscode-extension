@@ -224,7 +224,8 @@ stale after an edit that *should* have changed them, check:
 - For DIRECTORY/BAZEL mode, was the file saved, or is it relying on the
   open-buffer content path (`_read_file()` in `scope_strategies.py`)?
 - For BAZEL mode, is `ls.bazel_cache` (a `BazelManagerCache`) serving a
-  stale `bazel query` result? BUILD changes invalidate the affected package
+  stale `bazel query` result? BUILD changes, and creating or deleting a
+  `.trlc`/`.rsl` file, invalidate the affected package
   and dependent closures. Configuration, workspace folder, module and
   Starlark changes, and **TRLC: Parse All** refresh all discovery. Check the server log for the
   original query failure or partial-result warning. A timeout or Bazel exit

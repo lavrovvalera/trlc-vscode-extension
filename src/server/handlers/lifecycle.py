@@ -41,6 +41,7 @@ from lsprotocol.types import (
     DidChangeWorkspaceFoldersParams,
     DidCloseTextDocumentParams,
     DidOpenTextDocumentParams,
+    FileChangeType,
     LogMessageParams,
     MessageType,
     ShowMessageParams,
@@ -252,7 +253,9 @@ def on_watched_files_change(ls, params: DidChangeWatchedFilesParams):
     whether the file is open.
 
     BUILD changes invalidate the affected package; module and Starlark
-    changes can affect any package. Content-only edits keep query caches.
+    changes can affect any package. Creating or deleting a source file
+    invalidates its package, since a glob() owner may now list it
+    differently. Content-only edits keep query caches.
     """
     graph = [
         change.uri
@@ -264,11 +267,19 @@ def on_watched_files_change(ls, params: DidChangeWatchedFilesParams):
         for uri in graph
         if os.path.basename(path_from_uri(uri)) in ("BUILD", "BUILD.bazel")
     ]
+    sources = [
+        change.uri
+        for change in params.changes
+        if change.type in (FileChangeType.Created, FileChangeType.Deleted)
+        and change.uri.endswith((".trlc", ".rsl"))
+    ]
     if len(graph) != len(builds):
         ls.queue_event("reparse")
-    elif builds:
+    elif builds or sources:
         for uri in builds:
             ls.queue_event("bazel_build", uri)
+        for uri in sources:
+            ls.queue_event("bazel_source", uri)
     else:
         ls.queue_event("reparse_files")
 

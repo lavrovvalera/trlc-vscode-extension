@@ -287,11 +287,10 @@ class BazelClient:
             return None
         return candidate
 
-    def package_file_label(self, path: str) -> Optional[str]:
-        """Return the source label relative to the nearest enclosing BUILD."""
+    def package_directory(self, path: str) -> Optional[str]:
+        """Return the directory of the nearest enclosing BUILD file."""
         root = os.path.abspath(self.workspace_root)
-        path = os.path.abspath(path)
-        directory = os.path.dirname(path)
+        directory = os.path.dirname(os.path.abspath(path))
         if (
             os.path.splitdrive(root)[0].lower()
             != os.path.splitdrive(directory)[0].lower()
@@ -304,16 +303,21 @@ class BazelClient:
                 os.path.isfile(os.path.join(directory, name))
                 for name in ("BUILD.bazel", "BUILD")
             ):
-                package = os.path.relpath(directory, root)
-                package = (
-                    "" if package == "." else package.replace(os.sep, "/")
-                )
-                name = os.path.relpath(path, directory).replace(os.sep, "/")
-                return f"//{package}:{name}"
+                return directory
             if os.path.normcase(directory) == os.path.normcase(root):
                 break
             directory = os.path.dirname(directory)
         return None
+
+    def package_file_label(self, path: str) -> Optional[str]:
+        """Return the source label relative to the nearest enclosing BUILD."""
+        directory = self.package_directory(path)
+        if directory is None:
+            return None
+        package = os.path.relpath(directory, os.path.abspath(self.workspace_root))
+        package = "" if package == "." else package.replace(os.sep, "/")
+        name = os.path.relpath(os.path.abspath(path), directory)
+        return f"//{package}:{name.replace(os.sep, '/')}"
 
     def direct_owners(
         self, file_label: str
@@ -689,6 +693,13 @@ class BazelTargetManager:
             )
         )
 
+    def invalidate_source(self, source_path: str) -> None:
+        """Invalidate the package of a created or deleted source file, whose
+        glob-based owners may now list a different set of files."""
+        directory = self.bazel_client.package_directory(source_path)
+        if directory is not None:
+            self.invalidate(os.path.join(directory, "BUILD"))
+
 
 def build_target_manager(
     bazel_ws: str, config: "ServerConfig"
@@ -908,9 +919,18 @@ class BazelManagerCache:
 
     def invalidate_build(self, path: str) -> None:
         """Invalidate package data in each configuration of its root."""
+        self._invalidate_ready(lambda manager: manager.invalidate(path))
+
+    def invalidate_source(self, path: str) -> None:
+        """Invalidate the package containing a created or deleted source."""
+        self._invalidate_ready(lambda manager: manager.invalidate_source(path))
+
+    def _invalidate_ready(
+        self, invalidate: Callable[[BazelTargetManager], None]
+    ) -> None:
         with self._lock:
             for entry in self._entries.values():
                 if entry.ready.is_set() and isinstance(
                     entry.manager, BazelTargetManager
                 ):
-                    entry.manager.invalidate(path)
+                    invalidate(entry.manager)

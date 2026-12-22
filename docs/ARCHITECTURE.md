@@ -479,7 +479,9 @@ inputs. Eligible owners are ordered by closure size, then label.
 Managers cache direct owner queries per file label and closures per target
 label. Concurrent callers for the same key share a query. A BUILD change
 invalidates its package's owner entries and closures whose dependency graph
-includes that package. Module and Starlark changes invalidate discovery
+includes that package. Creating or deleting a `.trlc`/`.rsl` file invalidates
+its package the same way, because a `glob()` owner's inputs change without a
+BUILD edit. Module and Starlark changes invalidate discovery
 fully, as do settings changes, workspace folder changes and **TRLC: Parse All**.
 Invalidated in-flight results are discarded. Open files are rebound before
 validation, and diagnostics for inputs that leave scope are reconciled.
