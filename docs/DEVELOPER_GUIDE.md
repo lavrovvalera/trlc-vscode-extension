@@ -243,8 +243,8 @@ stale after an edit that *should* have changed them, check:
 
 ### Debugging e2e failures
 
-`tests/e2e/prepare.ts` writes a `.vscode/settings.json` into the temporary
-workspace it builds, defaulting `trlcServer.logLevel` to `debug` — so every
+`tests/e2e/prepare.ts` writes a temporary `.code-workspace` with two fixture
+folders and `trlcServer.logLevel` set to `debug` — so every
 e2e run already captures maximum server verbosity in `pygls-<pid>.log`
 without any extra flag. On failure, `tests/e2e/runTest.ts`'s catch block
 finds that log file (the most recently modified `pygls-*.log` in the OS
@@ -252,6 +252,14 @@ temp dir — there's only one VSCode window, and therefore one server
 process, alive during this run) and prints its tail before exiting, so the
 CI log for a failed e2e run includes the server's own diagnostic detail,
 not just the mocha assertion message.
+
+VS Code deliberately uses in-memory workspace storage when launched with
+`--extensionTestsPath`. Sharing a user-data directory between two test
+processes does not preserve `workspaceState`. The smoke suite therefore
+checks scope-source selection, folder isolation, and reset in one host.
+Verify reload persistence manually in a normal Extension Development Host:
+choose a source, run **Developer: Reload Window**, inspect its scope, then
+reset to automatic. Do not seed test state to simulate persistence.
 
 Known limitation: the **"[pygls] TrlcLanguageServer"** output channel
 itself (client-side log lines + LSP wire trace) lives inside the separate

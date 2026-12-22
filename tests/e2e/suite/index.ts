@@ -44,9 +44,7 @@ export function run(): Promise<void> {
     const mocha = new Mocha({ ui: "tdd", timeout: 30000 });
     const testsRoot = __dirname;
 
-    // runTest.ts relaunches VS Code once more to check state across a reload.
-    const suffix = process.env.TRLC_E2E_PHASE === "reload" ? ".reload.js" : ".e2e.js";
-    for (const file of findE2eFiles(testsRoot, suffix).sort()) {
+    for (const file of findE2eFiles(testsRoot, ".e2e.js").sort()) {
         mocha.addFile(file);
     }
 

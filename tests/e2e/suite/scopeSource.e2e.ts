@@ -24,17 +24,13 @@ import * as vscode from "vscode";
 
 import { activateExtension, hasError, scopeFolders, SELECT_SCOPE_SOURCE, waitForPublished } from "./scopeHelpers";
 
-/**
- * Chooses a scope source for the second folder only. The reload phase
- * (scopeSource.reload.ts) relies on this choice still being stored.
- */
 suite("TRLC scope source", () => {
     suiteSetup(async function () {
         this.timeout(60000);
         await activateExtension();
     });
 
-    test("a folder's chosen source reparses without reopening and leaves the other folder alone", async function () {
+    test("choosing and resetting a source reparses without reopening and keeps folders isolated", async function () {
         this.timeout(90000);
         const [first, second] = scopeFolders();
         const commands = await vscode.commands.getCommands(true);
@@ -52,6 +48,13 @@ suite("TRLC scope source", () => {
         });
 
         await waitForPublished(secondUnopened, hasError);
+        assert.deepStrictEqual(vscode.languages.getDiagnostics(firstUnopened), []);
+
+        await vscode.commands.executeCommand(SELECT_SCOPE_SOURCE, {
+            uri: secondSample.toString(),
+            action: { type: "reset" },
+        });
+        await waitForPublished(secondUnopened, diagnostics => diagnostics.length === 0);
         assert.deepStrictEqual(vscode.languages.getDiagnostics(firstUnopened), []);
     });
 });
