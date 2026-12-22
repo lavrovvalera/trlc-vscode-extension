@@ -123,7 +123,7 @@ def _record_object_contents(
     ]
 
     summary = (
-        _record_object_description(ast_obj, summary_component)
+        _record_text(ast_obj, summary_component)
         if summary_component and summary_component != description_component
         else None
     )
@@ -139,7 +139,7 @@ def _record_object_contents(
         ]
     )
 
-    description = _record_object_description(ast_obj, description_component)
+    description = _record_text(ast_obj, description_component)
     if description and description.strip():
         description = _truncate(description, _MAX_DESCRIPTION_LENGTH)
         lines.extend(
@@ -168,7 +168,7 @@ def _component_contents(
     return MarkupContent(kind=MarkupKind.PlainText, value=text)
 
 
-def _record_object_description(
+def _record_text(
     ast_obj: trlc.ast.Record_Object, component_name: str
 ) -> Optional[str]:
     """Read a schema-specific text component only from a string field."""
