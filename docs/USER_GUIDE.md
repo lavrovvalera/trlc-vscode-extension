@@ -153,6 +153,11 @@ the active file; choosing a source affects its workspace folder. **Reset to
 automatic** forgets that folder's source choice and the active file's target
 choice. Changes rebind already-open files; they do not require reopening.
 
+Hovering the TRLC status bar item shows the scope source, Bazel target,
+file and diagnostic counts, with links to the scope details and the source
+picker. Clicking it opens the scope details: a short summary, the available
+actions, and the files in scope (schemas marked with a structure icon).
+
 Choices are stored locally in VS Code `workspaceState`, separately for each
 workspace folder; Bazel target choices are stored per file. They are never
 written to `settings.json` or `.vscode/`. The effective precedence is: local

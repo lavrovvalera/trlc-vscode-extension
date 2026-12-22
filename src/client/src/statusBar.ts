@@ -29,9 +29,9 @@
  * `vscode.StatusBarItem` wiring around it.
  */
 
-import { StatusBarAlignment, StatusBarItem, window } from "vscode";
+import { MarkdownString, StatusBarAlignment, StatusBarItem, window } from "vscode";
 
-import { formatStatusBarDisplay, ParsingState, ScopeStatus } from "./statusBarFormat";
+import { formatStatusBarDisplay, ParsingState, ScopeStatus, TOOLTIP_COMMANDS } from "./statusBarFormat";
 
 export type { ParsingState, ScopeStatus } from "./statusBarFormat";
 
@@ -80,6 +80,8 @@ export class TrlcStatusBarItem {
     private render(): void {
         const display = formatStatusBarDisplay(this.parsing, this.status);
         this.item.text = display.text;
-        this.item.tooltip = display.tooltip;
+        const tooltip = new MarkdownString(display.tooltip, true);
+        tooltip.isTrusted = { enabledCommands: TOOLTIP_COMMANDS };
+        this.item.tooltip = tooltip;
     }
 }

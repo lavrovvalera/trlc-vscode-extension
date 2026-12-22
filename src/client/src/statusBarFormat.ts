@@ -61,11 +61,23 @@ export interface ParsingState {
 
 export interface StatusBarDisplay {
     text: string;
+    /** Markdown, rendered with theme icons and the trusted command links below. */
     tooltip: string;
 }
 
-const SCOPE_DETAILS_HINT = "Click the status item to inspect the scope and its files.";
-const CHANGE_SOURCE_HINT = "Run TRLC: Select Scope Source… to change how files are found.";
+/** Commands the tooltip may link to; the status bar trusts only these. */
+export const TOOLTIP_COMMANDS = ["extension.showTrlcScopeDetails", "extension.selectTrlcScopeSource"];
+
+const TOOLTIP_ACTIONS = "[$(list-unordered) Scope details](command:extension.showTrlcScopeDetails)"
+    + " · [$(settings-gear) Change scope source…](command:extension.selectTrlcScopeSource)";
+
+function escapeMarkdown(text: string): string {
+    return text.replace(/[\\`*_{}[\]()#+\-.!|<>$]/g, "\\$&").replace(/\r?\n/g, "  \n");
+}
+
+function plural(count: number, noun: string): string {
+    return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
 
 function scopeSourceName(mode: string): string {
     const sourceNames: Record<string, string> = {
@@ -88,34 +100,36 @@ function scopeSourceOriginName(origin: ScopeSourceOrigin | undefined): string {
     return "automatic detection";
 }
 
-function scopeTooltip(status: ScopeStatus): string {
-    if (!status.scopeId) {
-        return "No scope has been published for this file yet.\n"
-            + SCOPE_DETAILS_HINT + "\n" + CHANGE_SOURCE_HINT;
+function scopeTooltip(status: ScopeStatus | null, parsing: boolean): string {
+    const headline = parsing
+        ? "$(sync~spin) **Parsing…**"
+        : !status?.scopeId
+            ? "$(circle-slash) **Not parsed** — no TRLC parse scope has been published for this file yet."
+            : status.fallbackReason
+                ? "$(warning) **Parsed with a fallback**"
+                : "$(check) **Parse scope published** — TRLC errors are listed in Problems.";
+    const lines = [`**TRLC** · ${headline}`, ""];
+    if (status) {
+        const source = status.fallbackReason ? "directory" : status.parseMode;
+        const facts: [string, string][] = [
+            ["Source", `${scopeSourceName(source)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`],
+        ];
+        if (status.bazelOwner) {
+            facts.push(["Bazel target", `\`${status.bazelOwner.label}\``]);
+        }
+        if (status.scopeId) {
+            facts.push(
+                ["Files", `${status.fileCount} (${status.openFileCount} open)`],
+                ["Diagnostics", `${plural(status.errorCount, "error")} · ${plural(status.warningCount, "warning")}`],
+                ["Verify (CVC5)", status.verifyMode ? "on" : "off"],
+            );
+        }
+        lines.push(facts.map(([key, value]) => `**${key}:** ${value}`).join("  \n"));
+        if (status.fallbackReason) {
+            lines.push("", `$(warning) **Fell back to directory-mode parsing:** ${escapeMarkdown(status.fallbackReason)}`);
+        }
     }
-    const lines = [
-        `TRLC parse scope: ${status.scopeId}`,
-        `Parse mode: ${status.parseMode}`,
-        `Verify (CVC5): ${status.verifyMode ? "on" : "off"}`,
-        `Files in scope: ${status.fileCount} (${status.openFileCount} open in editor)`,
-        `Diagnostics: ${status.errorCount} error(s), ${status.warningCount} warning(s)`,
-    ];
-    if (status.fallbackReason) {
-        lines.push(
-            `Fell back to directory-mode parsing: ${status.fallbackReason}`
-        );
-    }
-    if (status.bazelOwner) {
-        lines.push(
-            `Bazel target: ${status.bazelOwner.label}`
-        );
-    }
-    lines.push(
-        `Scope source: ${scopeSourceName(status.parseMode)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`
-    );
-    lines.push("A check indicates that a parse scope was published; TRLC errors are reported separately.");
-    lines.push(SCOPE_DETAILS_HINT);
-    lines.push(CHANGE_SOURCE_HINT);
+    lines.push("", "---", "", TOOLTIP_ACTIONS);
     return lines.join("\n");
 }
 
@@ -126,6 +140,7 @@ export interface ScopeDetailsResponse {
 
 export interface ScopeDetailsItem {
     label: string;
+    description?: string;
     detail?: string;
     path?: string;
     action?: "source" | "targets" | "files" | "bazel";
@@ -133,60 +148,73 @@ export interface ScopeDetailsItem {
 
 type ScopeDetailsEntry = ScopeDetailsItem | { separator: string };
 
+/** Builds the click view: a short scope summary, then actions, then files.
+ * Summary rows put their value on the same line (`description`) so the
+ * view reads like a key/value list rather than a stack of two-line items. */
 export function scopeDetailsEntries(
     { status, files }: ScopeDetailsResponse,
     bazel: BazelScopeInfo | undefined,
     workspaceFolder: string | undefined,
     directory: string | undefined,
 ): ScopeDetailsEntry[] {
-    const entries: ScopeDetailsEntry[] = [{ separator: "Actions" }];
-    const count = eligibleBazelTargets(bazel).length;
-    if (count > 1) {
-        entries.push({ label: `Choose Bazel target… (${count} available)`, action: "targets" });
-    }
-    entries.push({ label: "Change scope source…", action: "source" }, { label: "Show Files In Scope…", action: "files" });
-    if (status?.parseMode === "bazel") {
-        entries.push({ label: "Explain Bazel scope…", action: "bazel" });
-    }
-
-    entries.push({ separator: "Scope details" }, {
-        label: status?.scopeId ? "Scope: parsed" : "Scope: not parsed",
-        detail: status
+    const entries: ScopeDetailsEntry[] = [{ separator: "Scope" }, {
+        label: status?.scopeId ? "$(pass-filled) Parsed" : "$(circle-slash) Not parsed",
+        description: status
             ? `${scopeSourceName(status.fallbackReason ? "directory" : status.parseMode)} · ${scopeSourceOriginName(status.scopeSourceOrigin)}`
             : undefined,
-    });
+    }];
     if (status?.fallbackReason) {
-        entries.push({ label: "Directory fallback", detail: status.fallbackReason });
+        entries.push({ label: "$(warning) Directory fallback", description: status.fallbackReason });
     }
     if (status?.fallbackReason || status?.parseMode === "directory") {
-        entries.push({ label: "Directory", detail: directory });
+        entries.push({ label: "$(folder) Directory", description: directory });
     } else if (status?.parseMode === "bazel") {
-        entries.push({ label: "Bazel root", detail: bazel?.root ?? "Not available" });
+        entries.push({ label: "$(root-folder) Bazel root", description: bazel?.root ?? "Not available" });
     } else {
-        entries.push({ label: "Workspace folder", detail: workspaceFolder ?? directory });
+        entries.push({ label: "$(folder) Workspace folder", description: workspaceFolder ?? directory });
     }
     const published = status?.bazelOwner?.label;
     if (published) {
-        entries.push({ label: "Bazel target", detail: published });
+        entries.push({ label: "$(target) Bazel target", description: published });
     }
     if (bazel?.selectedOwner && bazel.selectedOwner !== published) {
-        entries.push({ label: "Selected target (not yet published)", detail: bazel.selectedOwner });
+        entries.push({ label: "$(clock) Selected target (not yet published)", description: bazel.selectedOwner });
     }
     if (status?.scopeId) {
         entries.push({
-            label: `${status.fileCount} files · ${status.errorCount} errors · ${status.warningCount} warnings`,
+            label: "$(pulse) Parse summary",
+            description: `${plural(status.fileCount, "file")} · ${plural(status.errorCount, "error")}`
+                + ` · ${plural(status.warningCount, "warning")}`,
         });
     }
     if (bazel) {
-        entries.push({ label: describeBazelOutcome(bazel.outcome), detail: bazel.detail ?? undefined });
+        entries.push({
+            label: "$(search) Last Bazel query",
+            description: describeBazelOutcome(bazel.outcome),
+            detail: bazel.detail ?? undefined,
+        });
     }
+
+    entries.push({ separator: "Actions" });
+    const count = eligibleBazelTargets(bazel).length;
+    if (count > 1) {
+        entries.push({ label: `$(target) Choose Bazel target… (${count} available)`, action: "targets" });
+    }
+    entries.push(
+        { label: "$(settings-gear) Change scope source…", action: "source" },
+        { label: "$(list-flat) Show files in scope…", action: "files" },
+    );
+    if (status?.parseMode === "bazel") {
+        entries.push({ label: "$(info) Explain Bazel scope…", action: "bazel" });
+    }
+
     entries.push({ separator: `Files in scope (${files.length})` });
     if (files.length === 0) {
         entries.push({ label: "No files are currently published in this scope" });
     } else {
         entries.push(...toScopeFileItems(files).map(file => ({
             ...file,
-            detail: file.path.toLowerCase().endsWith(".rsl") ? "Schema" : "TRLC input",
+            label: `${file.path.toLowerCase().endsWith(".rsl") ? "$(symbol-structure)" : "$(file)"} ${file.label}`,
         })));
     }
     return entries;
@@ -201,32 +229,17 @@ export function formatStatusBarDisplay(
         const pct = typeof parsing.percentage === "number" ? ` ${parsing.percentage}%` : "";
         return {
             text: `$(sync~spin) TRLC${pct}`,
-            tooltip: status ? scopeTooltip(status) : "TRLC: Parsing…",
+            tooltip: scopeTooltip(status, true),
         };
     }
-    if (!status) {
-        return {
-            text: "$(circle-slash) TRLC",
-            tooltip: "Not parsed: no TRLC parse scope has been published for this file yet.\n"
-                + SCOPE_DETAILS_HINT + "\n" + CHANGE_SOURCE_HINT,
-        };
+    const tooltip = scopeTooltip(status, false);
+    if (!status || !status.scopeId) {
+        return { text: "$(circle-slash) TRLC", tooltip };
     }
     if (status.fallbackReason) {
-        return {
-            text: "$(warning) TRLC fallback",
-            tooltip: scopeTooltip(status),
-        };
+        return { text: "$(warning) TRLC fallback", tooltip };
     }
-    if (!status.scopeId) {
-        return {
-            text: "$(circle-slash) TRLC",
-            tooltip: scopeTooltip(status),
-        };
-    }
-    return {
-        text: "$(check) TRLC",
-        tooltip: scopeTooltip(status),
-    };
+    return { text: "$(check) TRLC", tooltip };
 }
 
 /** One entry in the "files in scope" QuickPick — a superset of

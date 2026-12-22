@@ -158,19 +158,30 @@ describe("scope source picker", () => {
         assert.ok(entries.every(entry => "separator" in entry || entry.action.type === "owner"));
     });
 
-    it("shows the target action ahead of files and distinguishes published and pending targets", () => {
+    it("summarizes the scope, then actions, then files, and distinguishes published and pending targets", () => {
         const entries = scopeDetailsEntries({
             status: status({
                 parseMode: "bazel", bazelOwner: { index: 1, count: 2, label: "//pkg:a" },
             }),
-            files: ["/ws/pkg/model.rsl"],
+            files: ["/ws/pkg/model.rsl", "/ws/pkg/item.trlc"],
         }, { ...bazel, selectedOwner: "//pkg:b" }, "/ws", "/ws/pkg");
 
-        assert.deepStrictEqual(entries[1], { label: "Choose Bazel target… (2 available)", action: "targets" });
+        assert.deepStrictEqual(
+            entries.filter(entry => "separator" in entry),
+            [{ separator: "Scope" }, { separator: "Actions" }, { separator: "Files in scope (2)" }],
+        );
         const rows = entries.filter((entry): entry is ScopeDetailsItem => !("separator" in entry));
-        assert.strictEqual(rows.find(entry => entry.label === "Bazel target")?.detail, "//pkg:a");
-        assert.strictEqual(rows.find(entry => entry.label === "Selected target (not yet published)")?.detail, "//pkg:b");
-        assert.strictEqual(rows.find(entry => entry.path)?.detail, "Schema");
+        const value = (label: string) => rows.find(entry => entry.label.endsWith(label))?.description;
+        assert.strictEqual(value(" Bazel target"), "//pkg:a");
+        assert.strictEqual(value(" Selected target (not yet published)"), "//pkg:b");
+        assert.strictEqual(value(" Parse summary"), "3 files · 0 errors · 0 warnings");
+        const actions = rows.filter(entry => entry.action).map(entry => entry.action);
+        assert.deepStrictEqual(actions, ["targets", "source", "files", "bazel"]);
+        assert.ok(entries.findIndex(entry => "action" in entry && entry.action === "targets")
+            < entries.findIndex(entry => "path" in entry && entry.path !== undefined));
+        const files = rows.filter(entry => entry.path);
+        assert.deepStrictEqual(files.map(file => file.label), ["$(file) item.trlc", "$(symbol-structure) model.rsl"]);
+        assert.ok(files.every(file => file.detail === undefined));
     });
 
     it("shows the actual directory on fallback without calling it a Bazel root", () => {
@@ -179,9 +190,11 @@ describe("scope source picker", () => {
             files: [],
         }, undefined, "/ws", "/ws/pkg");
         const rows = entries.filter((entry): entry is ScopeDetailsItem => !("separator" in entry));
-        assert.strictEqual(rows.find(entry => entry.label === "Directory")?.detail, "/ws/pkg");
-        assert.strictEqual(rows.find(entry => entry.label === "Directory fallback")?.detail, "No Bazel workspace found");
-        assert.ok(!rows.some(entry => entry.label === "Bazel root" || entry.action === "targets"));
+        assert.strictEqual(rows.find(entry => entry.label.endsWith(" Directory"))?.description, "/ws/pkg");
+        assert.strictEqual(
+            rows.find(entry => entry.label.endsWith(" Directory fallback"))?.description, "No Bazel workspace found",
+        );
+        assert.ok(!rows.some(entry => entry.label.endsWith(" Bazel root") || entry.action === "targets"));
     });
 
     it("stores choices per folder and owners per file, and Reset restores automatic", async () => {
@@ -245,15 +258,15 @@ describe("formatStatusBarDisplay", () => {
             parseMode: "bazel", scopeSourceOrigin: "auto", bazelOwner: { index: 1, count: 2, label: "//pkg:owner" },
         }));
         assert.strictEqual(display.text, "$(check) TRLC");
-        assert.match(display.tooltip, /Scope source: Bazel · automatic detection/);
-        assert.match(display.tooltip, /Bazel target: \/\/pkg:owner/);
+        assert.match(display.tooltip, /\*\*Source:\*\* Bazel · automatic detection/);
+        assert.match(display.tooltip, /\*\*Bazel target:\*\* `\/\/pkg:owner`/);
     });
     it("keeps the status text unchanged when Bazel has only one eligible target", () => {
         const display = formatStatusBarDisplay({ active: false }, status({
             parseMode: "bazel", bazelOwner: { index: 1, count: 1, label: "//pkg:only" },
         }));
         assert.strictEqual(display.text, "$(check) TRLC");
-        assert.match(display.tooltip, /Bazel target: \/\/pkg:only/);
+        assert.match(display.tooltip, /\*\*Bazel target:\*\* `\/\/pkg:only`/);
     });
     it("shows a spinner and percentage while parsing", () => {
         const display = formatStatusBarDisplay({ active: true, percentage: 42 }, null);
@@ -333,20 +346,32 @@ describe("formatStatusBarDisplay", () => {
         const display = formatStatusBarDisplay({ active: false }, status({ errorCount: 2 }));
 
         assert.strictEqual(display.text, "$(check) TRLC");
-        assert.match(display.tooltip, /2 error\(s\)/);
+        assert.match(display.tooltip, /2 errors · 0 warnings/);
     });
 
-    it("includes scope details in the tooltip", () => {
+    it("formats scope details as readable Markdown with action links", () => {
         const display = formatStatusBarDisplay(
             { active: false },
             status({ scopeId: "file:///ws/pkg", parseMode: "bazel", verifyMode: false, errorCount: 1, warningCount: 2 })
         );
 
-        assert.match(display.tooltip, /TRLC parse scope: file:\/\/\/ws\/pkg/);
-        assert.match(display.tooltip, /Parse mode: bazel/);
-        assert.match(display.tooltip, /Verify \(CVC5\): off/);
-        assert.match(display.tooltip, /1 error\(s\), 2 warning\(s\)/);
-        assert.match(display.tooltip, /Click the status item to inspect the scope and its files/);
+        assert.match(display.tooltip, /^\*\*TRLC\*\* · \$\(check\) \*\*Parse scope published\*\*/);
+        assert.match(display.tooltip, /\*\*Source:\*\* Bazel · /);
+        assert.match(display.tooltip, /\*\*Files:\*\* 3 \(1 open\)  \n/);
+        assert.match(display.tooltip, /\*\*Diagnostics:\*\* 1 error · 2 warnings/);
+        assert.match(display.tooltip, /\*\*Verify \(CVC5\):\*\* off/);
+        assert.match(display.tooltip, /\[\$\(list-unordered\) Scope details\]\(command:extension\.showTrlcScopeDetails\)/);
+        assert.match(display.tooltip, /\(command:extension\.selectTrlcScopeSource\)/);
+        assert.doesNotMatch(display.tooltip, /file:\/\/\/ws\/pkg/);
+    });
+
+    it("escapes Markdown in reasons reported by Bazel", () => {
+        const display = formatStatusBarDisplay(
+            { active: false },
+            status({ fallbackReason: "ERROR: [x] *bad*\nsecond line" }),
+        );
+
+        assert.match(display.tooltip, /ERROR: \\\[x\\\] \\\*bad\\\*  \nsecond line/);
     });
 
     it("shows a compact warning state when a fallback happened", () => {
@@ -373,7 +398,7 @@ describe("formatStatusBarDisplay", () => {
 
         assert.match(
             display.tooltip,
-            /Fell back to directory-mode parsing: Bazel query failed: timed out/
+            /Fell back to directory-mode parsing:\*\* Bazel query failed: timed out/
         );
     });
 
