@@ -110,7 +110,8 @@ backwards compatibility and maps to `parseMode` (`partial` → `workspace`,
 - Find All References
 - Rename Symbol (`parseMode: repo` for a workspace-wide rename; otherwise scope-local)
 - Semantic Tokens (operators)
-- Code Actions (quick fixes for TRLC diagnostics)
+- Code Actions (quick fixes for TRLC diagnostics; edits use the current open
+  document version, or an unversioned edit when the document is closed)
 
 ## License
 

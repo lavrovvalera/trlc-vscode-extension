@@ -32,6 +32,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Use the current document version for "did you mean" quick-fix edits, so
+  clients that enforce LSP edit versions can apply them after document changes.
 - Fix VS Code's TextMate highlighting for digits in identifiers, number
   literals, and field assignments. Match semantic keyword colors in Dark+
   and Light+.

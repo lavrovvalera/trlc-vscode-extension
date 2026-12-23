@@ -48,7 +48,13 @@ from .content import (
 from .content import (
     TRLC_TEXT as VALID_TEXT,
 )
-from .lsp_helpers import code_action, open_document, wait_for_diagnostics
+from .lsp_helpers import (
+    change_document,
+    clear_diagnostics,
+    code_action,
+    open_document,
+    wait_for_diagnostics,
+)
 
 
 class TestCodeActions:
@@ -59,7 +65,15 @@ class TestCodeActions:
         # Given: a schema file with a checks block calling a misspelled
         # builtin function ("startsXwith" instead of "startswith")
         open_document(client, types_uri, CHECK_TYPO_RSL_TEXT)
-        diags = await wait_for_diagnostics(client, types_uri)
+
+        # Several edits advance the live buffer version while preserving the
+        # diagnostic and its range.
+        changed_text = CHECK_TYPO_RSL_TEXT
+        for version in (2, 3, 4):
+            changed_text += f"# edit {version}\n"
+            clear_diagnostics(client, types_uri)
+            change_document(client, types_uri, changed_text, version=version)
+            diags = await wait_for_diagnostics(client, types_uri)
         typo_diag = next(d for d in diags if "did you mean" in d.message)
 
         # When: code actions are requested for that diagnostic
@@ -76,6 +90,24 @@ class TestCodeActions:
             actions[0].edit.document_changes[0].edits[0].new_text
             == "startswith"
         )
+        document_edit = actions[0].edit.document_changes[0]
+        assert document_edit.text_document.version == 4
+
+        # Apply the returned single-line edit as an LSP client would, then
+        # send the resulting document change back to the server.
+        text_edit = document_edit.edits[0]
+        lines = changed_text.splitlines(keepends=True)
+        line = lines[text_edit.range.start.line]
+        lines[text_edit.range.start.line] = (
+            line[: text_edit.range.start.character]
+            + text_edit.new_text
+            + line[text_edit.range.end.character :]
+        )
+        fixed_text = "".join(lines)
+        clear_diagnostics(client, types_uri)
+        change_document(client, types_uri, fixed_text, version=5)
+        fixed_diagnostics = await wait_for_diagnostics(client, types_uri)
+        assert not any("did you mean" in d.message for d in fixed_diagnostics)
 
     async def test_unrelated_diagnostic_produces_no_action(
         self, client, types_uri, sample_uri
