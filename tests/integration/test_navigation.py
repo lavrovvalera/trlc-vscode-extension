@@ -23,9 +23,10 @@
 
 import urllib.parse
 
+import pytest
 from lsprotocol import types
 
-from .conftest import RSL_TEXT, TRLC_TEXT
+from .conftest import RSL_TEXT, TRLC_TEXT, _make_uri
 from .content import DESCRIBED_RSL_TEXT, DESCRIBED_TRLC_TEXT
 from .lsp_helpers import (
     change_document,
@@ -37,6 +38,82 @@ from .lsp_helpers import (
     references,
     wait_for_diagnostics,
 )
+
+
+class TestDocumentHighlight:  # pylint: disable=too-few-public-methods
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    async def test_same_file_occurrences_and_non_symbols(
+        self, client, workspace, newline
+    ):
+        schema = (
+            "package Highlights\n"
+            "enum Color { Red Blue }\n"
+            "type Item { label String color Color refs Item [0 .. *] }\n"
+            "type Other { label String }\n"
+        ).replace("\n", newline)
+        records = (
+            "package Highlights\n"
+            'Item A { label = "\U0001f642" color = Color.Red refs = [B, B] }\n'
+            'Item B { label = "same" color = Color.Blue refs = [A] }\n'
+            'Other C { label = "same" }\n'
+        ).replace("\n", newline)
+        (workspace / "highlight_types.rsl").write_bytes(schema.encode("utf-8"))
+        (workspace / "highlight_records.trlc").write_bytes(
+            records.encode("utf-8")
+        )
+        schema_uri = _make_uri(workspace / "highlight_types.rsl")
+        records_uri = _make_uri(workspace / "highlight_records.trlc")
+        open_document(client, schema_uri, schema, "rsl")
+        open_document(client, records_uri, records)
+        assert not await wait_for_diagnostics(client, records_uri)
+        assert (
+            client.initialize_result.capabilities.document_highlight_provider
+        )
+
+        async def request(uri, line, col):
+            return await client.text_document_document_highlight_async(
+                types.DocumentHighlightParams(
+                    types.TextDocumentIdentifier(uri),
+                    types.Position(line, col),
+                )
+            )
+
+        for uri, line, col, expected in [
+            (records_uri, 1, 5, [(1, 5, 6), (2, 51, 52)]),
+            (records_uri, 1, 48, [(1, 48, 49), (1, 51, 52), (2, 5, 6)]),
+            (records_uri, 1, 0, [(1, 0, 4), (2, 0, 4)]),
+            (records_uri, 1, 9, [(1, 9, 14), (2, 9, 14)]),
+            (records_uri, 1, 36, [(1, 36, 39)]),
+            (schema_uri, 1, 13, [(1, 13, 16)]),
+            (schema_uri, 2, 5, [(2, 5, 9), (2, 42, 46)]),
+            (schema_uri, 0, 0, []),
+            (schema_uri, 0, 8, []),
+            (schema_uri, 2, 18, []),
+            (records_uri, 1, 4, []),
+            (records_uri, 1, 18, []),
+            (records_uri, 1, 35, []),
+        ]:
+            result = await request(uri, line, col)
+            assert result is not None
+            assert all(
+                item.kind == types.DocumentHighlightKind.Text
+                for item in result
+            )
+            assert [
+                (
+                    item.range.start.line,
+                    item.range.start.character,
+                    item.range.end.character,
+                )
+                for item in result
+            ] == expected
+
+        clear_diagnostics(client, records_uri)
+        change_document(client, records_uri, "@" + newline + records)
+        assert len(await request(records_uri, 1, 5)) == 0
+        assert await wait_for_diagnostics(client, records_uri)
+        assert len(await request(records_uri, 1, 5)) == 0
+
 
 # ─── Hover ────────────────────────────────────────────────────────────────────
 

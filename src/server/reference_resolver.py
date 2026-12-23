@@ -29,14 +29,17 @@ breaks the cross-handler import dependency that previously existed between
 import threading
 import weakref
 
+import trlc.ast
+from lsprotocol.types import DocumentHighlightParams, Location
 from pygls.workspace.position_codec import PositionCodec
 
-from .parse_guard import lookup_parsed_file
+from .parse_guard import lookup_parsed_file, normalize_fs_path
 from .token_utils import (
     get_ast_entity,
     get_location,
     get_token,
     is_navigable_reference_token,
+    path_from_uri,
     resolve_unresolved_record_reference,
     uri_from_file,
 )
@@ -191,3 +194,44 @@ class ReferenceResolver:
         pars = _collect_pars(vsm.all_files, cur_pkg, imp_pkg)
         locations = self._find_locations(vsm, pars, ast_obj, codec)
         return locations if locations else None
+
+    def resolve_document(
+        self, ls, params: DocumentHighlightParams
+    ) -> list[Location]:
+        """Resolve exact symbol occurrences in one up-to-date document."""
+        uri = params.text_document.uri
+        context = ls.get_context_for_uri(uri)
+        if context is None:
+            return []
+        vsm = context.snapshot().vsm
+        parsed = vsm.all_files.get(normalize_fs_path(path_from_uri(uri)))
+        if (
+            parsed is None
+            or parsed.lexer.content
+            != ls.workspace.get_text_document(uri).source
+        ):
+            return []
+        codec = ls.workspace.position_codec
+        token = get_token(
+            parsed.lexer.tokens,
+            params.position.line,
+            params.position.character,
+            codec=codec,
+        )
+        if token is None or token.kind != "IDENTIFIER":
+            return []
+        entity = get_ast_entity(token)
+        if entity is None:
+            entity = resolve_unresolved_record_reference(token.ast_link)
+        if not isinstance(
+            entity,
+            (
+                trlc.ast.Record_Object,
+                trlc.ast.Composite_Type,
+                trlc.ast.Composite_Component,
+                trlc.ast.Enumeration_Type,
+                trlc.ast.Enumeration_Literal_Spec,
+            ),
+        ):
+            return []
+        return self._find_locations(vsm, [parsed], entity, codec)

@@ -44,6 +44,11 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   declared.
 - **Find All References** — list every place a symbol is used (requires
   `repo` parse mode, see below).
+- **Symbol occurrence highlights** — place the cursor on a record, type,
+  field, or enum value to highlight its uses in the current file, including
+  its declaration when present. Keep VS Code's **Editor: Occurrences
+  Highlight** enabled. Highlights pause while the file's parse is stale;
+  keywords, literals, and whitespace do not produce symbol highlights.
 - **Rename Symbol** — rename a symbol and update every usage (also
   requires `repo` parse mode for a workspace-wide rename).
 - **Scope status bar** — a check means a parse scope was published for

@@ -640,6 +640,12 @@ generation's vsm starts with no cached index, and an old vsm's cache entry is
 freed once nothing but the cache references it — the resolver never
 accumulates indexes for every parse generation a session has seen.
 
+Document highlights reuse that index with only the current parsed file
+eligible. `resolve_document()` captures one parse snapshot, rejects it if
+the file's lexer content differs from the current editor buffer, and
+requires an exact identifier match rather than greedy fallback. It does
+not use lex-only tokens or display a parse-wait notification.
+
 ## folder_for_uri
 
 `token_utils.folder_for_uri()` resolves which workspace folder a document URI
@@ -776,6 +782,7 @@ in both styles.
 | `textDocument/hover` | `hover.py` | Fetches symbol from context; returns `description` |
 | `textDocument/typeDefinition` | `navigation.py` | Jumps to entity declaration |
 | `textDocument/references` | `navigation.py` | Scope-local reference lookup, via `ReferenceResolver` |
+| `textDocument/documentHighlight` | `navigation.py` | Exact same-file symbol occurrences from an up-to-date snapshot, via `ReferenceResolver` |
 | `textDocument/rename` | `rename.py` | Scope-local rename (REPO mode for global), via `ReferenceResolver` |
 | `textDocument/semanticTokens/full` | `semantic_tokens.py` | Reuses the cached token stream; for lex-only tokens, `syntax_tokens.py` classifies identifiers whose role is unambiguous from the surrounding tokens. `semantic_modifiers.py` adds modifiers from AST links and, for `prose`, from the field each string is assigned to. Multi-line strings are split into one token per line, positioned in the negotiated encoding |
 | `workspace/semanticTokens/refresh` | `parse_engine.py` | Server-to-client request after a cycle publishes a new parse; sent only when the client advertises `refreshSupport` |
