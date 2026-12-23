@@ -593,8 +593,9 @@ def _get_identifier_semantic_type(ast_obj) -> int:
 def get_token_semantic_type(tok) -> Optional[int]:
     """Return the LSP semantic token type index for *tok*, or ``None`` to skip.
 
-    Multi-line tokens (block comments, triple-quoted strings) are always
-    skipped because the LSP delta encoding does not support them.
+    Multi-line tokens (block comments, triple-quoted strings) return
+    ``None``; the semantic tokens encoder splits multi-line strings per line
+    itself and skips multi-line comments.
     """
     if tok.location.lexer is None:
         return None

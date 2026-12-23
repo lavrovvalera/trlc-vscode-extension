@@ -118,7 +118,20 @@ backwards compatibility and maps to `parseMode` (`partial` → `workspace`,
   is unambiguous. Dotted values such as `Color.Red` are not classified until
   the parse completes. After each new parse the server sends
   `workspace/semanticTokens/refresh` if the client advertises
-  `refreshSupport`.
+  `refreshSupport`. The legend's token types are unchanged; its modifiers
+  are `declaration`, `abstract`, `optional`, `frozen`, and `prose`.
+  `declaration` marks where a type, field, enumeration, or record is
+  defined; `abstract` marks abstract types; `optional` and `frozen` mark
+  fields declared optional or frozen in the schema. `prose` marks
+  triple-quoted strings and, in `.trlc` files, values of `Markup_String`
+  fields and of the configured `hover.descriptionComponent` and
+  `hover.summaryComponent` fields. While an edit waits for the next parse,
+  only `prose` is sent, and only from triple quotes or the configured field
+  names. Multi-line strings are sent as one token per line, so clients
+  without multi-line token support can color them. Clients choose how to
+  color the modifiers. The Modern and Classic coloring styles are a VS Code
+  setting; JetBrains IDEs using lsp4ij receive the same tokens and keep
+  their own semantic coloring.
 - Code Actions (quick fixes for TRLC diagnostics; edits use the current open
   document version, or an unversioned edit when the document is closed)
 

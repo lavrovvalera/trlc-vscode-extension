@@ -36,8 +36,10 @@ from lsprotocol.types import (
     SemanticTokensParams,
     TextDocumentIdentifier,
 )
+from pygls.workspace.position_codec import PositionCodec
 
 from server.handlers import semantic_tokens as st_mod
+from server.semantic_modifiers import PROSE
 from server.token_utils import SEMANTIC_TOKEN_TYPES, uri_from_file
 
 
@@ -200,3 +202,81 @@ class TestEncodeTokensSkipsInvalidLength:
 
         assert len(data) == 10
         assert data[3] == 2 and data[8] == 2  # semantic type slot
+
+    def test_string_without_lexer_is_skipped(self):
+        """A STRING token with no source text cannot be positioned."""
+        # Given: a STRING token whose location has no lexer
+        token = _fake_token(line_no=1, col_no=1, start_pos=0, end_pos=3)
+        token.kind = "STRING"
+        token.location.lexer = None
+
+        # When/Then: it contributes no semantic token
+        assert not st_mod._encode_tokens([token])
+
+
+def _decode(data):
+    """Return absolute ``(line, character, length, type name, modifiers)``."""
+    tokens = []
+    line = character = 0
+    for index in range(0, len(data), 5):
+        delta_line, delta_start, length, sem_type, bits = data[
+            index : index + 5
+        ]
+        line += delta_line
+        character = delta_start if delta_line else character + delta_start
+        tokens.append(
+            (line, character, length, SEMANTIC_TOKEN_TYPES[sem_type], bits)
+        )
+    return tokens
+
+
+def _buffer_tokens(fake_ls, st_fn, uri, source):
+    """Request tokens for an unparsed *source* buffer, decoded."""
+    fake_ls.workspace.get_text_document.side_effect = lambda _uri: Mock(
+        source=source
+    )
+    fake_ls.workspace.position_codec = PositionCodec()
+    return _decode(st_fn(fake_ls, _params(uri)).data)
+
+
+class TestMultiLineStringsAndPositions:
+    def test_multi_line_prose_is_split_per_line_in_utf16(self, fake_ls, st_fn):
+        """Clients without multi-line token support still color every line
+        of a triple-quoted string, and widths count UTF-16 code units."""
+        # Given: a record buffer with CRLF line breaks, a three-line
+        # triple-quoted value containing a non-BMP character, and a field
+        # after it on the closing line
+        source = (
+            "Req r {\r\n"
+            "  description = '''a\U0001f600\r\n"
+            "\r\n"
+            "  end''' x = 1\r\n"
+            "}\r\n"
+        )
+        # When: semantic tokens are requested
+        tokens = _buffer_tokens(fake_ls, st_fn, "file:///doc.trlc", source)
+        # Then: the string becomes one prose token per non-empty line, and
+        # later tokens on its closing line keep their positions
+        assert [t for t in tokens if t[3] == "string"] == [
+            (1, 16, 6, "string", PROSE),
+            (3, 0, 8, "string", PROSE),
+        ]
+        assert (3, 9, 1, "property", 0) in tokens
+        assert (3, 13, 1, "number", 0) in tokens
+
+    def test_single_line_positions_use_utf16_columns(self, fake_ls, st_fn):
+        # Given: a non-BMP character before a token on the same line
+        source = 'Req r {\n  title = "\U0001f600" y = 2\n}\n'
+        # When: semantic tokens are requested
+        tokens = _buffer_tokens(fake_ls, st_fn, "file:///doc.trlc", source)
+        # Then: the string is 4 units wide and later columns shift by two
+        assert (1, 10, 4, "string", 0) in tokens
+        assert (1, 15, 1, "property", 0) in tokens
+
+    def test_multi_line_comments_stay_skipped(self, fake_ls, st_fn):
+        # Given: a block comment spanning two lines
+        source = "package P\n/* one\ntwo */\n"
+        # When: semantic tokens are requested
+        tokens = _buffer_tokens(fake_ls, st_fn, "file:///doc.rsl", source)
+        # Then: no comment token is emitted
+        assert [t[3] for t in tokens] == ["keyword", "namespace"]

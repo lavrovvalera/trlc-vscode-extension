@@ -20,6 +20,7 @@
 """Semantic tokens handler."""
 
 import logging
+import re
 from typing import Optional
 
 from lsprotocol.types import (
@@ -29,58 +30,107 @@ from lsprotocol.types import (
     SemanticTokensParams,
 )
 
+from ..semantic_modifiers import (
+    SEMANTIC_TOKEN_MODIFIERS,
+    compute_token_modifiers,
+)
 from ..server_protocol import ServerProtocol
 from ..syntax_tokens import classify_unlinked_tokens
 from ..token_utils import (
     SEMANTIC_TOKEN_TYPES,
     get_token_semantic_type,
     path_from_uri,
+    position_mapper,
     resolve_document_tokens,
 )
 
 LOGGER = logging.getLogger(__name__)
+_STRING = SEMANTIC_TOKEN_TYPES.index("string")
+_LINE_PART = re.compile(r"[^\r\n]+")
+
+
+def _segments(token, mappers: dict, codec):
+    """Yield ``(line, character, length)`` for each line *token* covers.
+
+    Clients need not support multi-line tokens, so a multi-line string is
+    split into one token per line. Tokens with a lexer are positioned in the
+    negotiated encoding; bare locations fall back to TRLC's own columns.
+    """
+    loc = token.location
+    lexer = getattr(loc, "lexer", None)
+    if lexer is None or codec is None:
+        yield (
+            loc.line_no - 1,
+            loc.col_no - 1,
+            loc.end_pos - loc.start_pos + 1,
+        )
+        return
+    position_at = mappers.get(id(lexer))
+    if position_at is None:
+        position_at = mappers[id(lexer)] = position_mapper(
+            lexer.content, codec
+        )
+    text = lexer.content[loc.start_pos : loc.end_pos + 1]
+    for part in _LINE_PART.finditer(text):
+        start = position_at(loc.start_pos + part.start())
+        end = position_at(loc.start_pos + part.end())
+        yield start.line, start.character, end.character - start.character
 
 
 def _encode_tokens(
-    all_tokens: list, identifier_types: Optional[dict[int, int]] = None
+    all_tokens: list,
+    identifier_types: Optional[dict[int, int]] = None,
+    modifiers: Optional[dict[int, int]] = None,
+    codec=None,
 ) -> list:
     """Encode *all_tokens* in the LSP semantic token delta format.
 
     *identifier_types* maps token indices to types for identifiers that have
-    no AST link (see :func:`~server.syntax_tokens.classify_unlinked_tokens`).
+    no AST link (see :func:`~server.syntax_tokens.classify_unlinked_tokens`);
+    *modifiers* maps token indices to modifier bitsets (see
+    :func:`~server.semantic_modifiers.compute_token_modifiers`). *codec*
+    converts positions to the negotiated encoding.
     Returns the flat integer array for ``SemanticTokens.data``.
     See https://microsoft.github.io/language-server-protocol/specifications/
     lsp/3.17/specification/#textDocument_semanticTokens
     """
-    cur_line = 1
+    cur_line = 0
     cur_col = 0
     data = []
+    mappers: dict = {}
     for index, token in enumerate(all_tokens):
         sem_type = get_token_semantic_type(token)
         if sem_type is None and identifier_types:
             sem_type = identifier_types.get(index)
+        if (
+            sem_type is None
+            and getattr(token, "kind", None) == "STRING"
+            and getattr(token.location, "lexer", None) is not None
+        ):
+            sem_type = _STRING
         if sem_type is None:
             continue
-        delta_line = token.location.line_no - cur_line
-        cur_line = token.location.line_no
-        if delta_line > 0:
-            delta_start = token.location.col_no - 1
-            cur_col = token.location.col_no - 1
-        else:
-            delta_start = token.location.col_no - 1 - cur_col
-            cur_col = token.location.col_no - 1
-        length = token.location.end_pos - token.location.start_pos + 1
-        if length <= 0:
+        if token.location.end_pos < token.location.start_pos:
             # Malformed token span — skip it rather than aborting the whole
             # response, so the rest of the file still gets highlighted.
             LOGGER.warning(
-                "Skipping token with invalid length %d at %s:%d",
-                length,
+                "Skipping token with invalid span at %s:%d",
                 token.location.file_name,
                 token.location.line_no,
             )
             continue
-        data += [delta_line, delta_start, length, sem_type, 0]
+        bits = modifiers.get(index, 0) if modifiers else 0
+        for line, column, length in _segments(token, mappers, codec):
+            if length <= 0:
+                continue
+            data += [
+                line - cur_line,
+                column if line > cur_line else column - cur_col,
+                length,
+                sem_type,
+                bits,
+            ]
+            cur_line, cur_col = line, column
     return data
 
 
@@ -90,7 +140,8 @@ def register(server: "ServerProtocol") -> None:
     @server.feature(
         TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
         SemanticTokensLegend(
-            token_types=SEMANTIC_TOKEN_TYPES, token_modifiers=[]
+            token_types=SEMANTIC_TOKEN_TYPES,
+            token_modifiers=SEMANTIC_TOKEN_MODIFIERS,
         ),
     )
     def semantic_tokens(ls, params: SemanticTokensParams):
@@ -113,6 +164,23 @@ def register(server: "ServerProtocol") -> None:
             if resolved.ast_available
             else classify_unlinked_tokens(resolved.tokens, file_path)
         )
+        config = ls.get_config_for_uri(uri)
+        prose_fields = {
+            name
+            for name in (
+                config.hover_description_component,
+                config.hover_summary_component,
+            )
+            if name
+        }
+        modifiers = compute_token_modifiers(
+            resolved.tokens, file_path, prose_fields
+        )
         return SemanticTokens(
-            data=_encode_tokens(resolved.tokens, identifier_types)
+            data=_encode_tokens(
+                resolved.tokens,
+                identifier_types,
+                modifiers,
+                ls.workspace.position_codec,
+            )
         )

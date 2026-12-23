@@ -34,15 +34,19 @@
 import * as path from "path";
 import { existsSync } from "fs";
 import {
-    commands, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, TextEditor, Uri, languages,
-    window, workspace,
+    commands, ConfigurationTarget, ExtensionContext, ExtensionMode, LogOutputChannel, QuickPickItemKind, SemanticTokens,
+    TextEditor, Uri, languages, window, workspace,
 } from "vscode";
 import {
     LanguageClient,
     LanguageClientOptions,
+    SemanticTokensRegistrationType,
     ServerOptions,
 } from "vscode-languageclient/node";
 
+import {
+    COLORING_SECTION, coloringStyle, PROSE_MODIFIER, STYLE_SETTING, toggleColoringStyle, withoutModifier,
+} from "./coloring";
 import { createLogger, Logger } from "./log";
 import { ensureDependencies, registerResetCommand } from "./installer";
 import { buildServerEnv, resolveInterpreter } from "./serverEnv";
@@ -118,6 +122,41 @@ function syncTraceWithLogLevel(): void {
     void config.update("trace.server", "messages");
 }
 
+/** Classic mode: drop the prose modifier so prose keeps the string color. */
+function applyColoringStyle(tokens: SemanticTokens): SemanticTokens {
+    const style = coloringStyle(workspace.getConfiguration(COLORING_SECTION).get(STYLE_SETTING));
+    const modifiers = client?.initializeResult?.capabilities.semanticTokensProvider?.legend.tokenModifiers ?? [];
+    const bit = modifiers.indexOf(PROSE_MODIFIER);
+    if (style === "modern" || bit < 0) {
+        return tokens;
+    }
+    return new SemanticTokens(withoutModifier(tokens.data, bit), tokens.resultId);
+}
+
+/** Asks VS Code to re-request semantic tokens for open TRLC documents. */
+function refreshSemanticTokens(): void {
+    const feature = client?.getFeature(SemanticTokensRegistrationType.method);
+    const emitters = new Set(
+        workspace.textDocuments
+            .map(document => feature?.getProvider(document)?.onDidChangeSemanticTokensEmitter)
+            .filter(emitter => emitter !== undefined)
+    );
+    emitters.forEach(emitter => emitter.fire());
+}
+
+async function toggleColoring(): Promise<string> {
+    const { style, overridden } = await toggleColoringStyle(
+        workspace.getConfiguration(COLORING_SECTION), ConfigurationTarget.Global
+    );
+    if (overridden) {
+        void window.showInformationMessage(
+            `TRLC: Coloring style set to ${style} in your user settings, ` +
+            "but this workspace's trlc.coloring.style setting overrides it."
+        );
+    }
+    return style;
+}
+
 function getClientOptions(channel: LogOutputChannel, context: ExtensionContext): LanguageClientOptions {
     return {
         initializationOptions: () => ({ bazelOwners: storedBazelOwners(context.workspaceState) }),
@@ -140,6 +179,10 @@ function getClientOptions(channel: LogOutputChannel, context: ExtensionContext):
             ),
         },
         middleware: {
+            provideDocumentSemanticTokens: async (document, token, next) => {
+                const tokens = await next(document, token);
+                return tokens ? applyColoringStyle(tokens) : tokens;
+            },
             workspace: {
                 configuration: async (params, token, next) => {
                     const configs = await next(params, token);
@@ -533,6 +576,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     );
     context.subscriptions.push(
         commands.registerCommand("extension.showTrlcFilesInScope", showFilesInScope),
+        commands.registerCommand("extension.toggleTrlcColoringStyle", toggleColoring),
         commands.registerCommand("extension.showTrlcBazelScope", () => showBazelScope(channel)),
         commands.registerCommand("extension.showTrlcScopeDetails", () => showScopeDetails(context, channel)),
         commands.registerCommand(
@@ -603,6 +647,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
         window.onDidChangeActiveTextEditor(offerScope),
         workspace.onDidGrantWorkspaceTrust(() => offerScope(window.activeTextEditor)),
         workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration(`${COLORING_SECTION}.${STYLE_SETTING}`)) {
+                refreshSemanticTokens();
+            }
             if (event.affectsConfiguration("trlcServer.parseMode")) {
                 void client.sendNotification("workspace/didChangeConfiguration", { settings: null }).catch(error => {
                     logger.error(`TRLC: Could not refresh the configured scope source: ${error}`, { notify: true });
