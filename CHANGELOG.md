@@ -34,6 +34,10 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Keep field, record, type, and reference colors while an edit waits for the
+  next parse. Lex-only tokens are now classified from unambiguous syntax, and
+  the server asks clients that support it to refresh semantic tokens after
+  each new parse.
 - Use the current document version for "did you mean" quick-fix edits, so
   clients that enforce LSP edit versions can apply them after document changes.
 - Fix VS Code's TextMate highlighting for digits in identifiers, number

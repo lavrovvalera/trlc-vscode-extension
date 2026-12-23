@@ -112,7 +112,13 @@ backwards compatibility and maps to `parseMode` (`partial` → `workspace`,
 - Go to Type Definition
 - Find All References
 - Rename Symbol (`parseMode: repo` for a workspace-wide rename; otherwise scope-local)
-- Semantic Tokens (operators)
+- Semantic Tokens. Identifiers are classified from the parse; while an edit
+  is waiting for the next parse, fields, record names, references, types,
+  enumeration literals, and packages keep their type where the syntax alone
+  is unambiguous. Dotted values such as `Color.Red` are not classified until
+  the parse completes. After each new parse the server sends
+  `workspace/semanticTokens/refresh` if the client advertises
+  `refreshSupport`.
 - Code Actions (quick fixes for TRLC diagnostics; edits use the current open
   document version, or an unversioned edit when the document is closed)
 

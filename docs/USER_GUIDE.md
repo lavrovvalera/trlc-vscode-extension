@@ -11,7 +11,9 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
 - **Syntax highlighting** — instant, as you type (independent of the
   language server). VS Code highlights numeric literals and field names
   followed by `=` on the same line. Keywords keep the same color when
-  semantic highlighting arrives in Dark+ and Light+.
+  semantic highlighting arrives in Dark+ and Light+. While you type, field
+  names, record names, and references keep their semantic colors; dotted
+  values such as `Color.Red` regain theirs when the next parse completes.
 - **Diagnostics** — errors and warnings from parsing and, optionally,
   formal verification (see `Trlc Server: Verify` below), shown as
   underlines and in the Problems panel with source `trlc`. Expand a

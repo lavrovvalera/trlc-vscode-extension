@@ -758,7 +758,8 @@ the server, independent of the grammar.
 | `textDocument/typeDefinition` | `navigation.py` | Jumps to entity declaration |
 | `textDocument/references` | `navigation.py` | Scope-local reference lookup, via `ReferenceResolver` |
 | `textDocument/rename` | `rename.py` | Scope-local rename (REPO mode for global), via `ReferenceResolver` |
-| `textDocument/semanticTokens/full` | `semantic_tokens.py` | Reuses cached token stream |
+| `textDocument/semanticTokens/full` | `semantic_tokens.py` | Reuses the cached token stream; for lex-only tokens, `syntax_tokens.py` classifies identifiers whose role is unambiguous from the surrounding tokens |
+| `workspace/semanticTokens/refresh` | `parse_engine.py` | Server-to-client request after a cycle publishes a new parse; sent only when the client advertises `refreshSupport` |
 | `textDocument/documentSymbol` | `document_symbols.py` | Builds a document-local outline from current cached or lex-only tokens |
 | `workspace/symbol` | `workspace_symbols.py` | Searches published record tables across active scopes without parsing; stops after 100 distinct matches, but selective queries can scan every record |
 | `textDocument/foldingRange` | `folding.py` | Matches delimiters and multiline strings using cached or lex-only tokens |
