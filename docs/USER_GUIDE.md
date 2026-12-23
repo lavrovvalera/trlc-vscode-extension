@@ -14,6 +14,8 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   semantic highlighting arrives in Dark+ and Light+. While you type, field
   names, record names, and references keep their semantic colors; dotted
   values such as `Color.Red` regain theirs when the next parse completes.
+  By default, prose such as descriptions uses normal text color; see
+  [Coloring styles](#coloring-styles).
 - **Diagnostics** — errors and warnings from parsing and, optionally,
   formal verification (see `Trlc Server: Verify` below), shown as
   underlines and in the Problems panel with source `trlc`. Expand a
@@ -109,6 +111,54 @@ Formatting runs only when requested by the editor, for example with
 returns no changes if lexing fails, delimiters are unbalanced, or the edit
 would change the token stream. Formatting a selection, `.rsl` files, and
 `.trlc.md` files is not supported.
+
+### Coloring styles
+
+TRLC files have two coloring styles, set by `Trlc > Coloring: Style`:
+
+- **Modern** (default): prose uses the theme's color for normal text, so
+  field names and structured values stand out. Prose means triple-quoted
+  strings, `Markup_String` values, and the values of the fields named in
+  `Trlc Server > Hover: Description Component` and `Summary Component`.
+  Field names, enumeration values, references, numbers, and other strings
+  keep their colors. Multi-line prose is colored on every line.
+- **Classic**: every string keeps the theme's string color, as before.
+
+Run **TRLC: Toggle Coloring Style** to switch between them, or choose a
+style in Settings. The command changes your user setting only, so the choice
+applies to every workspace and persists after restarting VS Code. If a
+workspace sets `trlc.coloring.style`, that value still applies in the
+workspace and the command tells you so. The style changes only colors, not
+diagnostics, completion, or other features. Modern takes effect once the
+language server has started; until then, strings use the string color.
+
+Modern uses each theme's color for embedded text (`meta.embedded`), so it
+needs no per-theme configuration. How closely that matches normal text
+depends on the theme:
+
+| Theme | Prose in Modern |
+|---|---|
+| Dark+, Light+, Dark (Visual Studio), Light (Visual Studio), Dark High Contrast, Abyss, Kimbie Dark, Monokai, Monokai Dimmed, Quiet Light, Red, Solarized Dark, Solarized Light, Tomorrow Night Blue | Same as normal text. |
+| Dark Modern, Light Modern | Close to normal text (`#D4D4D4` instead of `#CCCCCC`; `#000000` instead of `#3B3B3B`). |
+| Light High Contrast | Semantic highlighting is off by default, so prose keeps the string color. With it enabled, prose is close to normal text. |
+| Themes without an embedded-text color | Prose keeps the string color, as in Classic. |
+
+To choose your own prose color, add a rule for the `string.prose` semantic
+token in your user settings:
+
+```json
+"editor.semanticTokenColorCustomizations": {
+    "rules": {
+        "string.prose:TRLC": "#d4d4d4"
+    }
+}
+```
+
+The server also marks fields and types as `declaration`, `abstract`,
+`optional`, or `frozen`. Themes and customization rules can use these
+modifiers, for example `property.optional:TRLC`. Editors other than
+VS Code receive the same modifiers but have no coloring style setting or
+command; they color TRLC files as their own theme defines.
 
 ## Why Parse Modes Exist
 
@@ -229,6 +279,7 @@ wording).
 
 | Setting | Default | Description |
 |---|---|---|
+| `Trlc > Coloring: Style` | `modern` | How TRLC files are colored. Toggle it with **TRLC: Toggle Coloring Style**. Needs `editor.semanticHighlighting.enabled`. modern: prose strings (triple-quoted, Markup_String, and the configured description and summary fields) use normal text color; field names and structured values keep their colors. classic: every string uses the theme's string color. |
 | `Trlc Server: Parse Mode` | `auto` | Controls file discovery unless a local scope source is chosen. auto: offer Bazel when detected, otherwise use open files and schemas; workspace: open files and schemas; directory: current directory only; repo: all TRLC files in the workspace folder; bazel: Bazel target inputs. |
 | `Trlc Server: Verify` | `true` | Enable CVC5 formal verification of checks. Significantly increases parse time. |
 | `Trlc Server: Exclude Patterns` | `[]` | Regex patterns matched against directory names to exclude from TRLC include scanning. The pattern `^bazel-.*$` is always applied by default. |
@@ -265,6 +316,8 @@ Available via `F1` / Command Palette:
   or a folder/directory/open-files source. In the status bar details, choose
   **Change scope source…** to open the same picker. **Reset to automatic**
   clears the local picker choices.
+- **TRLC: Toggle Coloring Style** — switch your user setting between the
+  Modern and Classic [coloring styles](#coloring-styles).
 
 ## Troubleshooting
 

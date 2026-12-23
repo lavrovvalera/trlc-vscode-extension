@@ -8,6 +8,14 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Color prose in TRLC files like normal text by default (Modern style).
+  Prose means triple-quoted strings, `Markup_String` values, and the
+  configured description and summary fields; field names and structured
+  values keep their colors. Choose the previous coloring with the
+  `trlc.coloring.style` setting or **TRLC: Toggle Coloring Style**. Semantic
+  tokens now carry `declaration`, `abstract`, `optional`, `frozen`, and
+  `prose` modifiers, color multi-line strings on every line, and use
+  UTF-16 columns for non-ASCII text.
 - Label diagnostics with source `trlc` and add related-location links for
   duplicate definitions and other reliable TRLC cross references.
 - Default TRLC parse mode to `auto`. The VS Code extension detects Bazel
