@@ -23,7 +23,9 @@
 # Test classes are thin scenario groupings; each test method documents
 # its own scenario via a Given/When/Then docstring or inline comment.
 
-from .conftest import FIXTURES_DIR, RSL_TEXT, TRLC_TEXT
+from lsprotocol.types import Position, Range
+
+from .conftest import FIXTURES_DIR, RSL_TEXT, TRLC_TEXT, _make_uri
 from .lsp_helpers import (
     clear_diagnostics,
     execute_command,
@@ -34,6 +36,53 @@ from .lsp_helpers import (
 
 
 class TestRename:
+    async def test_rename_uses_utf16_for_cursor_and_edits(
+        self, client, workspace
+    ):
+        client.set_configuration(
+            {"parseMode": "directory"},
+            section="trlcServer",
+            scope_uri=workspace.as_uri(),
+        )
+        folder = workspace / "utf16_rename"
+        folder.mkdir()
+        schema = folder / "types.rsl"
+        records = folder / "records.trlc"
+        rsl = "package UnicodeRename\ntype Thing { y String x String }\n"
+        prefix = 'Thing Item { y = "\U0001f642" '
+        trlc = f'package UnicodeRename\n{prefix}x="text" }}\n'
+        schema.write_text(rsl, encoding="utf-8")
+        records.write_text(trlc, encoding="utf-8")
+        schema_uri, records_uri = _make_uri(schema), _make_uri(records)
+        open_document(client, schema_uri, rsl)
+        open_document(client, records_uri, trlc)
+        assert not await wait_for_diagnostics(client, records_uri)
+
+        col = len(prefix.encode("utf-16-le")) // 2
+        result = await rename(client, records_uri, 1, col, "renamed")
+        assert result is not None
+        assert result.document_changes
+        edits = {
+            change.text_document.uri: [
+                (edit.range, edit.new_text) for edit in change.edits
+            ]
+            for change in result.document_changes
+        }
+        schema_col = rsl.splitlines()[1].index("x")
+        assert edits == {
+            schema_uri: [
+                (
+                    Range(
+                        Position(1, schema_col), Position(1, schema_col + 1)
+                    ),
+                    "renamed",
+                )
+            ],
+            records_uri: [
+                (Range(Position(1, col), Position(1, col + 1)), "renamed")
+            ],
+        }
+
     async def test_rename_in_workspace_mode_returns_empty_edit(
         self, client, types_uri, sample_uri
     ):

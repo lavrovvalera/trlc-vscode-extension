@@ -38,6 +38,7 @@ from types import SimpleNamespace
 import pytest
 import trlc.errors
 import trlc.trlc
+from pygls.workspace.position_codec import PositionCodec
 
 from server.parse_guard import WAIT_PARSING, normalize_fs_path
 from server.reference_resolver import ReferenceResolver, _collect_pars
@@ -215,6 +216,7 @@ class _FakeLs:
         self._uri_to_context = uri_to_context
         self.messages = []
         self.logs = []
+        self.workspace = SimpleNamespace(position_codec=PositionCodec())
 
     def get_context_for_uri(self, uri):
         """Return the fixed context registered for this uri, or None."""

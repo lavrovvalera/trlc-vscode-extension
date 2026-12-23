@@ -122,7 +122,7 @@ def register(server: "ServerProtocol") -> None:
         ast_obj = _resolve_reference_entity(ls, params)
         if ast_obj is None:
             return None
-        return get_location(ast_obj)
+        return get_location(ast_obj, ls.workspace.position_codec)
 
     @server.feature(TEXT_DOCUMENT_TYPE_DEFINITION)
     def goto_type_definition(ls, params: TypeDefinitionParams):
@@ -139,7 +139,7 @@ def register(server: "ServerProtocol") -> None:
         type_obj = _type_of_entity(ast_obj)
         if type_obj is None:
             return None
-        return get_location(type_obj)
+        return get_location(type_obj, ls.workspace.position_codec)
 
     @server.feature(TEXT_DOCUMENT_REFERENCES)
     def references(ls, params: ReferenceParams):
