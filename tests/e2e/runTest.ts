@@ -77,6 +77,7 @@ async function main(): Promise<void> {
         scenarios.completionDotTrigger.sampleText
     );
     const extensionTestsPath = path.resolve(__dirname, "suite", "index");
+    const userDataDir = path.join(shortDataRoot, "user-data");
 
     // VSCODE_TEST_EXECUTABLE is set by the Bazel `js_test` target to the
     // pinned, hermetically-fetched VSCode binary (see MODULE.bazel's
@@ -91,10 +92,12 @@ async function main(): Promise<void> {
             vscodeExecutablePath,
             extensionDevelopmentPath,
             extensionTestsPath,
+            // Lets the suite check that settings reach the user's settings.json.
+            extensionTestsEnv: { TRLC_E2E_USER_DATA_DIR: userDataDir },
             launchArgs: [
                 workspaceFile,
                 "--no-sandbox",
-                `--user-data-dir=${path.join(shortDataRoot, "user-data")}`,
+                `--user-data-dir=${userDataDir}`,
                 `--extensions-dir=${path.join(shortDataRoot, "extensions")}`,
             ],
         });

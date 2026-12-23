@@ -115,12 +115,51 @@
             {
                 "command": "extension.selectTrlcScopeSource",
                 "title": "TRLC: Select Scope Source…"
+            },
+            {
+                "command": "extension.toggleTrlcColoringStyle",
+                "title": "TRLC: Toggle Coloring Style"
+            }
+        ],
+        "semanticTokenModifiers": [
+            {
+                "id": "optional",
+                "description": "A TRLC field that may be left out of a record."
+            },
+            {
+                "id": "frozen",
+                "description": "A TRLC field whose value is frozen by the type."
+            },
+            {
+                "id": "prose",
+                "description": "A TRLC string read as running text, such as a description."
+            }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "TRLC",
+                "scopes": {
+                    "string.prose": [
+                        "meta.embedded.prose.trlc"
+                    ]
+                }
             }
         ],
         "configuration": {
             "type": "object",
             "title": "trlc-vscode-extension server configuration",
             "properties": {
+                "trlc.coloring.style": {
+                    "scope": "window",
+                    "type": "string",
+                    "enum": ["modern", "classic"],
+                    "enumDescriptions": [
+                        "Prose strings (triple-quoted, Markup_String, and the configured description and summary fields) use normal text color; field names and structured values keep their colors.",
+                        "Every string uses the theme's string color."
+                    ],
+                    "default": "modern",
+                    "markdownDescription": "How TRLC files are colored. Toggle it with **TRLC: Toggle Coloring Style**. Needs `editor.semanticHighlighting.enabled`."
+                },
                 "trlcServer.parseMode": {
                     "scope": "resource",
                     "type": "string",
