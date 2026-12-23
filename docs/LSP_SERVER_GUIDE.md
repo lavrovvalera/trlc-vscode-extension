@@ -103,7 +103,10 @@ backwards compatibility and maps to `parseMode` (`partial` → `workspace`,
 
 ## LSP Features
 
-- Diagnostics (errors, warnings)
+- Diagnostics (errors, warnings) with source `trlc`. TRLC secondary
+  locations with a known absolute file path and line number are reported as
+  standard `relatedInformation`, anchored at the start of that line.
+  Clients without related-location UI still receive unchanged messages.
 - Completion
 - Hover (user-defined descriptions)
 - Go to Type Definition

@@ -27,12 +27,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from lsprotocol.types import DiagnosticSeverity
-from trlc.errors import Kind
+from trlc.errors import Kind, Location
 
 from server.message_handler import (
     Vscode_Message_Handler,
     kind_to_severity_mapping,
 )
+from server.token_utils import uri_from_file
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -195,3 +196,86 @@ class TestVscodeMessageHandler:
         # Then: its severity is Error
         diag = next(iter(mh.diagnostics.values()))[0]
         assert diag.severity == DiagnosticSeverity.Error
+
+    @pytest.mark.parametrize("kind", list(Kind))
+    def test_diagnostic_source(self, kind):
+        mh = Vscode_Message_Handler()
+        mh.emit(_make_location(), kind, "message", fatal=False)
+        assert next(iter(mh.diagnostics.values()))[0].source == "trlc"
+
+    def test_secondary_location_preserves_message_and_links_line(
+        self, tmp_path
+    ):
+        mh = Vscode_Message_Handler()
+        previous = Location(str(tmp_path / "schema with spaces.rsl"), 3, 9)
+        reference = mh.cross_file_reference(previous)
+        message = f"duplicate definition, previous definition at {reference}"
+        mh.emit(_make_location(), Kind.USER_ERROR, message, fatal=False)
+        diag = next(iter(mh.diagnostics.values()))[0]
+        assert diag.message == message
+        related = diag.related_information[0]
+        assert related.message == reference
+        assert related.location.uri == uri_from_file(previous.file_name)
+        assert related.location.range.start.line == 2
+        assert related.location.range.start.character == 0
+        assert related.location.range.end == related.location.range.start
+
+    def test_secondary_location_in_extra_info_is_linked_once(self, tmp_path):
+        mh = Vscode_Message_Handler()
+        previous = Location(str(tmp_path / "types.rsl"), 2)
+        reference = mh.cross_file_reference(previous)
+        mh.cross_file_reference(previous)
+        extra = f"see {reference}"
+        mh.emit(
+            _make_location(),
+            Kind.USER_WARNING,
+            "message",
+            fatal=False,
+            extrainfo=extra,
+        )
+        diag = next(iter(mh.diagnostics.values()))[0]
+        assert diag.message == f"message\n{extra}"
+        assert len(diag.related_information) == 1
+
+    @pytest.mark.parametrize("line", [None, 1])
+    def test_virtual_or_unlocated_reference_not_linked(self, line):
+        mh = Vscode_Message_Handler()
+        reference = mh.cross_file_reference(Location("builtin", line))
+        mh.emit(
+            _make_location(), Kind.USER_ERROR, f"see {reference}", fatal=False
+        )
+        assert (
+            next(iter(mh.diagnostics.values()))[0].related_information is None
+        )
+
+    def test_absolute_reference_without_line_not_linked(self, tmp_path):
+        mh = Vscode_Message_Handler()
+        reference = mh.cross_file_reference(
+            Location(str(tmp_path / "types.rsl"))
+        )
+        mh.emit(
+            _make_location(), Kind.USER_ERROR, f"see {reference}", fatal=False
+        )
+        assert (
+            next(iter(mh.diagnostics.values()))[0].related_information is None
+        )
+
+    def test_unused_reference_does_not_leak_to_later_diagnostic(
+        self, tmp_path
+    ):
+        mh = Vscode_Message_Handler()
+        reference = mh.cross_file_reference(
+            Location(str(tmp_path / "types.rsl"), 2)
+        )
+        mh.emit(_make_location(), Kind.USER_WARNING, "unrelated", fatal=False)
+        mh.emit(
+            _make_location(),
+            Kind.USER_WARNING,
+            f"see {reference}",
+            fatal=False,
+        )
+        assert all(
+            diag.related_information is None
+            for diags in mh.diagnostics.values()
+            for diag in diags
+        )

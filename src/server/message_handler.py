@@ -31,9 +31,13 @@ handling — that is entirely managed by pygls. This module only converts
 TRLC's internal error representation to LSP's Diagnostic format.
 """
 
+import os
+
 from lsprotocol.types import (
     Diagnostic,
+    DiagnosticRelatedInformation,
     DiagnosticSeverity,
+    Location,
     Position,
     Range,
 )
@@ -57,6 +61,25 @@ class Vscode_Message_Handler(Message_Handler):
     def __init__(self):
         super().__init__()
         self.diagnostics = {}
+        self._references = []
+
+    def cross_file_reference(self, location):
+        """Retain TRLC's original location while preserving its display text."""
+        reference = super().cross_file_reference(location)
+        if os.path.isabs(location.file_name) and location.line_no is not None:
+            # TRLC's displayed cross references omit columns. Link the known
+            # line without guessing a column or reading a stale disk buffer.
+            position = Position(line=location.line_no - 1, character=0)
+            self._references.append(
+                DiagnosticRelatedInformation(
+                    location=Location(
+                        uri=self._location_to_uri(location),
+                        range=Range(start=position, end=position),
+                    ),
+                    message=reference,
+                )
+            )
+        return reference
 
     @staticmethod
     def _location_to_range(location) -> Range:
@@ -88,6 +111,11 @@ class Vscode_Message_Handler(Message_Handler):
         category=None,
     ):
         msg = message + (f"\n{extrainfo}" if extrainfo is not None else "")
+        references, self._references = self._references, []
+        related = []
+        for reference in references:
+            if reference.message in msg and reference not in related:
+                related.append(reference)
         diag = Diagnostic(
             range=self._location_to_range(location),
             message=msg,
@@ -95,6 +123,8 @@ class Vscode_Message_Handler(Message_Handler):
                 kind, DiagnosticSeverity.Error
             ),
             code=category,
+            source="trlc",
+            related_information=related or None,
         )
         uri = self._location_to_uri(location)
         self.diagnostics.setdefault(uri, []).append(diag)

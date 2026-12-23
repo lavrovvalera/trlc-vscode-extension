@@ -8,6 +8,8 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Label diagnostics with source `trlc` and add related-location links for
+  duplicate definitions and other reliable TRLC cross references.
 - Default TRLC parse mode to `auto`. The VS Code extension detects Bazel
   workspaces without running Bazel and asks once per workspace before using
   Bazel targets; other choices are stored locally, not in repository settings.
