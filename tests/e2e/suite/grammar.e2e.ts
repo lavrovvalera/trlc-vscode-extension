@@ -1,4 +1,4 @@
-/* -----------------------------------------------------------------------
+/* -------------------------------------------------------------------------
  * TRLC VSCode Extension
  * Copyright (C) 2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)
  *
@@ -10,9 +10,9 @@
  * the License, or (at your option) any later version.
  *
  * The TRLC VSCode Extension is distributed in the hope that it will be
- * useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
+ * useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
  * along with TRLC. If not, see <https://www.gnu.org/licenses/>.
@@ -71,14 +71,16 @@ suite("TRLC TextMate grammar", () => {
         );
     });
 
-    test("uses semantic keyword colors in Dark+ and Light+", async () => {
+    test("uses semantic keyword colors without treating check operands as assignments", async () => {
         const tokens = await captureSyntaxTokens("keyword_sample.rsl", [
             "package Demo",
             "type Example {",
             "    valid optional Boolean",
+            "    values Integer [0 .. *]",
             "}",
             "checks Example {",
             "    valid == true, error \"A message\"",
+            "    (forall item in values => item > 0), error \"Expected positive values\"",
             "}",
         ]);
 
@@ -89,6 +91,9 @@ suite("TRLC TextMate grammar", () => {
             assert.match(token.r.dark_plus, /: #C586C0(?:FF)?$/);
             assert.match(token.r.light_plus, /: #AF00DB(?:FF)?$/);
         }
-        assert.ok(!tokens.some(token => token.c.includes("valid") && token.t.includes("variable.other.property")));
+        assert.deepStrictEqual(
+            tokens.filter(token => token.t.includes("variable.other.property")).map(token => token.c),
+            []
+        );
     });
 });

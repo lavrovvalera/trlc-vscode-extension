@@ -34,7 +34,7 @@
 		},
 		{
 			"name": "variable.other.property.trlc",
-			"match": "\\b[A-Za-z][A-Za-z0-9_]*(?=[ \\t]*=(?!=))"
+			"match": "\\b[A-Za-z][A-Za-z0-9_]*(?=[ \\t]*=(?![=>]))"
 		},
 		{
 			"name": "entity.name.type",
