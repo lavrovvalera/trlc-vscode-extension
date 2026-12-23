@@ -14,7 +14,12 @@ Once a `.rsl`/`.trlc` file is open, the extension provides:
   semantic highlighting arrives in Dark+ and Light+.
 - **Diagnostics** — errors and warnings from parsing and, optionally,
   formal verification (see `Trlc Server: Verify` below), shown as
-  underlines and in the Problems panel.
+  underlines and in the Problems panel with source `trlc`. Expand a
+  duplicate-definition diagnostic to follow the link to the earlier
+  definition's line. Other TRLC cross references also get related-location
+  links when the parser supplies an absolute file path and a line number.
+  Links go to the start of the referenced line; diagnostic messages are
+  unchanged.
 - **Auto-completion** — suggests known symbols (types, records, etc.) as
   you type. In a `.trlc` record body, run **Trigger Suggest** (`Ctrl+Space`
   by default) where a field assignment can start. Suggestions include missing
