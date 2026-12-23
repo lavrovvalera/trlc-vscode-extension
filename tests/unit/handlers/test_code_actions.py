@@ -21,6 +21,8 @@
 
 # pylint: disable=missing-class-docstring,missing-function-docstring
 
+from unittest.mock import MagicMock
+
 from lsprotocol.types import (
     CodeActionContext,
     CodeActionParams,
@@ -39,7 +41,10 @@ def test_did_you_mean_suggestion(fake_ls):
     code_actions.register(fake_ls)
     handler = fake_ls.get_handler("textDocument/codeAction")
 
-    uri = "file:///test.trlc"
+    uri = "file:///test%20file.trlc"
+    fake_ls.workspace.text_documents["file:///test file.trlc"] = MagicMock(
+        version=7
+    )
     diagnostic = Diagnostic(
         range=Range(
             start=Position(line=0, character=0),
@@ -61,6 +66,34 @@ def test_did_you_mean_suggestion(fake_ls):
     assert len(actions) == 1
     assert actions[0].title == "Change to 'bar'"
     assert actions[0].edit.document_changes[0].edits[0].new_text == "bar"
+    assert actions[0].edit.document_changes[0].text_document.version == 7
+
+
+def test_did_you_mean_suggestion_uses_unversioned_edit_when_document_is_closed(
+    fake_ls,
+):
+    """Closed documents use an unversioned edit."""
+    code_actions.register(fake_ls)
+    handler = fake_ls.get_handler("textDocument/codeAction")
+
+    uri = "file:///test.trlc"
+    diagnostic = Diagnostic(
+        range=Range(
+            start=Position(line=0, character=0),
+            end=Position(line=0, character=5),
+        ),
+        message="unknown symbol foo, did you mean bar?",
+    )
+    params = CodeActionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        range=diagnostic.range,
+        context=CodeActionContext(diagnostics=[diagnostic]),
+    )
+
+    actions = handler(fake_ls, params)
+
+    assert actions is not None
+    assert actions[0].edit.document_changes[0].text_document.version is None
 
 
 def test_unrelated_diagnostic_no_action(fake_ls):

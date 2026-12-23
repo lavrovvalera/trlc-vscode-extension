@@ -21,15 +21,16 @@
 
 import re
 from typing import List, Optional
+from urllib.parse import unquote
 
 from lsprotocol.types import (
     TEXT_DOCUMENT_CODE_ACTION,
     CodeAction,
     CodeActionKind,
     CodeActionParams,
+    OptionalVersionedTextDocumentIdentifier,
     TextDocumentEdit,
     TextEdit,
-    VersionedTextDocumentIdentifier,
     WorkspaceEdit,
 )
 
@@ -42,18 +43,19 @@ def register(server: "ServerProtocol") -> None:
     """Register code action handlers on *server*."""
 
     @server.feature(TEXT_DOCUMENT_CODE_ACTION)
-    # pygls injects the server as the first arg *by parameter name* ("ls"),
-    # so it can't be renamed to "_ls"; this handler just doesn't need it.
     def code_action(
-        ls,  # pylint: disable=unused-argument
+        ls,
         params: CodeActionParams,
     ) -> Optional[List[CodeAction]]:
         """Provide code actions for diagnostics in the range."""
         actions: List[CodeAction] = []
-        uri = params.text_document.uri
 
         if not params.context.diagnostics:
             return actions
+
+        uri = params.text_document.uri
+        document = ls.workspace.text_documents.get(unquote(uri))
+        version = document.version if document is not None else None
 
         for diagnostic in params.context.diagnostics:
             match = DID_YOU_MEAN_RE.search(diagnostic.message)
@@ -70,9 +72,9 @@ def register(server: "ServerProtocol") -> None:
                 edit=WorkspaceEdit(
                     document_changes=[
                         TextDocumentEdit(
-                            text_document=VersionedTextDocumentIdentifier(
+                            text_document=OptionalVersionedTextDocumentIdentifier(
                                 uri=uri,
-                                version=0,
+                                version=version,
                             ),
                             edits=[
                                 TextEdit(

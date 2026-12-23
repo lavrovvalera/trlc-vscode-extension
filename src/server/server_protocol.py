@@ -55,6 +55,7 @@ class TextDocumentProtocol(Protocol):  # pylint: disable=too-few-public-methods
     """The subset of pygls's ``TextDocument`` handlers actually read."""
 
     source: str
+    version: int
 
     @property
     def position_codec(self) -> PositionCodec:
