@@ -102,7 +102,11 @@ def _encode_tokens(
         sem_type = get_token_semantic_type(token)
         if sem_type is None and identifier_types:
             sem_type = identifier_types.get(index)
-        if sem_type is None and getattr(token, "kind", None) == "STRING":
+        if (
+            sem_type is None
+            and getattr(token, "kind", None) == "STRING"
+            and getattr(token.location, "lexer", None) is not None
+        ):
             sem_type = _STRING
         if sem_type is None:
             continue

@@ -203,6 +203,16 @@ class TestEncodeTokensSkipsInvalidLength:
         assert len(data) == 10
         assert data[3] == 2 and data[8] == 2  # semantic type slot
 
+    def test_string_without_lexer_is_skipped(self):
+        """A STRING token with no source text cannot be positioned."""
+        # Given: a STRING token whose location has no lexer
+        token = _fake_token(line_no=1, col_no=1, start_pos=0, end_pos=3)
+        token.kind = "STRING"
+        token.location.lexer = None
+
+        # When/Then: it contributes no semantic token
+        assert not st_mod._encode_tokens([token])
+
 
 def _decode(data):
     """Return absolute ``(line, character, length, type name, modifiers)``."""
