@@ -170,6 +170,38 @@ async def test_language_server_compatibility(
 
 @pytest.mark.parametrize("workspace", ["common"], indirect=True)
 @pytest.mark.asyncio
+async def test_document_highlight_with_common_schema(
+    client: LanguageClient, workspace: Path
+) -> None:
+    schema_uri = uri_from_file(str(workspace / "types.rsl"))
+    records_uri = uri_from_file(str(workspace / "sample.trlc"))
+    _open_document(
+        client,
+        schema_uri,
+        "package Highlights\nenum Color { Red Blue }\n"
+        "type Item { color Color }\n",
+    )
+    _open_document(
+        client,
+        records_uri,
+        "package Highlights\nItem A { color = Color.Red }\n"
+        "Item B { color = Color.Red }\n",
+    )
+    assert not await _wait_for_diagnostics(client, records_uri)
+    result = await client.text_document_document_highlight_async(
+        types.DocumentHighlightParams(
+            types.TextDocumentIdentifier(records_uri), types.Position(1, 23)
+        )
+    )
+    assert result is not None
+    assert [item.range for item in result] == [
+        types.Range(types.Position(1, 23), types.Position(1, 26)),
+        types.Range(types.Position(2, 23), types.Position(2, 26)),
+    ]
+
+
+@pytest.mark.parametrize("workspace", ["common"], indirect=True)
+@pytest.mark.asyncio
 async def test_assignment_completion_with_common_schema(
     client: LanguageClient, workspace: Path
 ) -> None:

@@ -17,16 +17,20 @@
 # You should have received a copy of the GNU General Public License
 # along with TRLC. If not, see <https://www.gnu.org/licenses/>.
 # *******************************************************************************
-"""Navigation handlers: goto definition, goto type definition, find references."""
+"""Navigation handlers: definitions, references, and document highlights."""
 
 import logging
 
 import trlc.ast
 from lsprotocol.types import (
     TEXT_DOCUMENT_DEFINITION,
+    TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT,
     TEXT_DOCUMENT_REFERENCES,
     TEXT_DOCUMENT_TYPE_DEFINITION,
     DefinitionParams,
+    DocumentHighlight,
+    DocumentHighlightKind,
+    DocumentHighlightParams,
     ReferenceParams,
     TypeDefinitionParams,
 )
@@ -110,6 +114,18 @@ def _type_of_entity(ast_obj):
 
 def register(server: "ServerProtocol") -> None:
     """Register navigation handlers on *server*."""
+
+    @server.feature(TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT)
+    def document_highlight(
+        ls, params: DocumentHighlightParams
+    ) -> list[DocumentHighlight]:
+        """Highlight only this document's current symbol occurrences."""
+        return [
+            DocumentHighlight(
+                range=location.range, kind=DocumentHighlightKind.Text
+            )
+            for location in ls.refs.resolve_document(ls, params)
+        ]
 
     @server.feature(TEXT_DOCUMENT_DEFINITION)
     def goto_definition(ls, params: DefinitionParams):

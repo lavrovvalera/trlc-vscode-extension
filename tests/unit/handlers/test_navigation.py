@@ -44,9 +44,12 @@ import trlc.ast
 import trlc.lexer
 from lsprotocol.types import (
     TEXT_DOCUMENT_DEFINITION,
+    TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT,
     TEXT_DOCUMENT_REFERENCES,
     TEXT_DOCUMENT_TYPE_DEFINITION,
     DefinitionParams,
+    DocumentHighlightKind,
+    DocumentHighlightParams,
     Position,
     ReferenceContext,
     ReferenceParams,
@@ -56,6 +59,118 @@ from lsprotocol.types import (
 
 from server.handlers import navigation as nav_mod
 from server.token_utils import uri_from_file
+
+from .conftest import FakeLanguageServer, FakeVSM, _parse_trlc
+
+HIGHLIGHT_RSL = """\
+package Highlights
+enum Color { Red Blue }
+type Item { label String color Color refs Item [0 .. *] }
+type Other { label String }
+tuple Pair { x Integer }
+type Holder { pair Pair }
+"""
+HIGHLIGHT_TRLC = """\
+package Highlights
+Item A { label = "\U0001f642" color = Color.Red refs = [B, B] }
+Item B { label = "same" color = Color.Blue refs = [A] }
+Other C { label = "same" }
+"""
+
+
+@pytest.fixture
+def highlight_scope(tmp_path):
+    symbols, files, schema, records = _parse_trlc(
+        HIGHLIGHT_RSL,
+        "types.rsl",
+        HIGHLIGHT_TRLC,
+        "records.trlc",
+        tmp_path,
+    )
+    ls = FakeLanguageServer()
+    vsm = FakeVSM(symbols, files)
+    schema_uri, records_uri = uri_from_file(schema), uri_from_file(records)
+    ls.open_scope("highlight", schema_uri, HIGHLIGHT_RSL, vsm)
+    ls.open_scope("highlight", records_uri, HIGHLIGHT_TRLC, vsm)
+    nav_mod.register(ls)
+    return ls, schema_uri, records_uri
+
+
+def _highlight_ranges(ls, uri, line, col):
+    result = ls.get_handler(TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT)(
+        ls,
+        DocumentHighlightParams(
+            TextDocumentIdentifier(uri), Position(line, col)
+        ),
+    )
+    assert all(item.kind == DocumentHighlightKind.Text for item in result)
+    return [
+        (
+            item.range.start.line,
+            item.range.start.character,
+            item.range.end.character,
+        )
+        for item in result
+    ]
+
+
+class TestDocumentHighlight:
+    @pytest.mark.parametrize(
+        "schema,line,col,expected",
+        [
+            (False, 1, 5, [(1, 5, 6), (2, 51, 52)]),
+            (False, 1, 0, [(1, 0, 4), (2, 0, 4)]),
+            (False, 1, 9, [(1, 9, 14), (2, 9, 14)]),
+            (False, 1, 36, [(1, 36, 39)]),
+            (True, 1, 13, [(1, 13, 16)]),
+            (True, 2, 5, [(2, 5, 9), (2, 42, 46)]),
+            (True, 2, 12, [(2, 12, 17)]),
+            (True, 4, 6, [(4, 6, 10), (5, 19, 23)]),
+        ],
+    )
+    def test_exact_same_file_symbol_occurrences(
+        self, highlight_scope, schema, line, col, expected
+    ):
+        ls, schema_uri, records_uri = highlight_scope
+        uri = schema_uri if schema else records_uri
+        assert _highlight_ranges(ls, uri, line, col) == expected
+
+    @pytest.mark.parametrize(
+        "schema,line,col",
+        [
+            (True, 0, 0),
+            (True, 0, 8),
+            (True, 2, 0),
+            (True, 2, 18),
+            (True, 2, 48),
+            (False, 1, 4),
+            (False, 1, 16),
+            (False, 1, 18),
+            (False, 1, 35),
+        ],
+    )
+    def test_non_symbol_returns_no_highlights(
+        self, highlight_scope, schema, line, col
+    ):
+        ls, schema_uri, records_uri = highlight_scope
+        assert (
+            _highlight_ranges(
+                ls, schema_uri if schema else records_uri, line, col
+            )
+            == []
+        )
+
+    def test_stale_buffer_returns_no_highlights(self, highlight_scope):
+        ls, _, uri = highlight_scope
+        assert _highlight_ranges(ls, uri, 1, 5)
+        ls._uri_contents[uri] = "\n" + HIGHLIGHT_TRLC
+        assert _highlight_ranges(ls, uri, 1, 5) == []
+        assert not ls._msgs
+
+    def test_unparsed_document_returns_no_highlights(self, highlight_scope):
+        ls, _, uri = highlight_scope
+        assert _highlight_ranges(ls, uri + ".unknown", 0, 0) == []
+        assert not ls._msgs
 
 
 def _typedef_params(uri, line, col):
