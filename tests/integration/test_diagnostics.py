@@ -25,6 +25,8 @@
 
 from lsprotocol import types
 
+from server.token_utils import uri_from_file
+
 from .conftest import TRLC_TEXT as VALID_TEXT
 from .content import (
     INVALID_RSL_TEXT,
@@ -68,6 +70,71 @@ class TestDiagnostics:
         # Then: at least one error diagnostic is reported
         assert len(diags) >= 1
         assert any(d.severity == types.DiagnosticSeverity.Error for d in diags)
+        assert all(d.source == "trlc" for d in diags)
+
+    async def test_duplicate_definition_links_previous_line(
+        self, client, types_uri
+    ):
+        text = (
+            "package Types\r\n\r\n"
+            "type Example {\r\n    value Integer\r\n}\r\n\r\n"
+            "type Example {\r\n    value Integer\r\n}\r\n"
+        )
+        open_document(client, types_uri, text)
+        diags = await wait_for_diagnostics(client, types_uri)
+        duplicate = next(
+            d for d in diags if "duplicate definition" in d.message
+        )
+        assert duplicate.source == "trlc"
+        assert duplicate.message.startswith(
+            "duplicate definition, previous definition at "
+        )
+        related = duplicate.related_information[0]
+        assert related.location.uri == types_uri
+        assert related.location.range.start == types.Position(
+            line=2, character=0
+        )
+        assert related.location.range.end == related.location.range.start
+        assert related.message in duplicate.message
+
+    async def test_duplicate_across_files_links_other_file(
+        self, client, workspace
+    ):
+        text = "package DuplicateScope\n\nExample item {\n    value = 1\n}\n"
+        directory = workspace / "duplicate_locations"
+        directory.mkdir()
+        files = [directory / name for name in ("first.trlc", "second.trlc")]
+        schema = directory / "types.rsl"
+        try:
+            schema.write_text(
+                "package DuplicateScope\n\ntype Example {\n    value Integer\n}\n",
+                encoding="utf-8",
+            )
+            for file in files:
+                file.write_text(text, encoding="utf-8")
+            uris = [uri_from_file(str(file)) for file in files]
+            for uri in uris:
+                open_document(client, uri, text)
+            diagnostics = [
+                (uri, diagnostic)
+                for uri in uris
+                for diagnostic in await wait_for_diagnostics(client, uri)
+                if "duplicate definition" in diagnostic.message
+            ]
+            assert diagnostics
+            for uri, diagnostic in diagnostics:
+                assert diagnostic.source == "trlc"
+                related = diagnostic.related_information[0]
+                assert related.location.uri in uris
+                assert related.location.uri != uri
+                assert related.location.range.start == types.Position(
+                    line=2, character=0
+                )
+        finally:
+            for file in files:
+                file.unlink(missing_ok=True)
+            schema.unlink(missing_ok=True)
+            directory.rmdir()
 
     async def test_fixing_error_clears_diagnostics(
         self, client, types_uri, sample_uri

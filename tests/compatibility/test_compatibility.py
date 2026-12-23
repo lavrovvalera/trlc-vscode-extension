@@ -101,6 +101,30 @@ def _open_document(client: LanguageClient, uri: str, text: str) -> None:
     )
 
 
+@pytest.mark.parametrize("workspace", ["common"], indirect=True)
+@pytest.mark.asyncio
+async def test_duplicate_diagnostic_related_location(
+    client: LanguageClient, workspace: Path
+) -> None:
+    uri = uri_from_file(str(workspace / "types.rsl"))
+    _open_document(
+        client,
+        uri,
+        "package Types\n\ntype Example {}\n\ntype Example {}\n",
+    )
+    diagnostics = await _wait_for_diagnostics(client, uri)
+    duplicate = next(
+        diagnostic
+        for diagnostic in diagnostics
+        if "duplicate definition" in diagnostic.message
+    )
+    assert duplicate.source == "trlc"
+    related = duplicate.related_information[0]
+    assert related.location.uri == uri
+    assert related.location.range.start == types.Position(line=2, character=0)
+    assert related.message in duplicate.message
+
+
 @pytest.mark.parametrize(
     ("workspace", "tuple_union_has_errors"),
     [
