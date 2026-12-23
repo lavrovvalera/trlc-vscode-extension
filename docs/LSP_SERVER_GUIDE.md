@@ -111,6 +111,12 @@ backwards compatibility and maps to `parseMode` (`partial` → `workspace`,
 - Hover (user-defined descriptions)
 - Go to Type Definition
 - Find All References
+- Document Highlights (`textDocument/documentHighlight`). Highlights the
+  current file's occurrences of a record, type, field, or enum value,
+  including its declaration if present. Returns an empty array for
+  keywords, literals, or an unavailable or stale document parse. Uses
+  standard `Text` highlights and the negotiated position encoding; works
+  with VS Code and JetBrains via lsp4ij.
 - Rename Symbol (`parseMode: repo` for a workspace-wide rename; otherwise scope-local)
 - Semantic Tokens. Identifiers are classified from the parse; while an edit
   is waiting for the next parse, fields, record names, references, types,

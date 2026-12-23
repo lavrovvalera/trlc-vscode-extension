@@ -8,6 +8,10 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### New Features
 
+- Highlight the current file's uses of the record, type, field, or enum value
+  under the cursor, including its declaration when present. Available via
+  standard LSP document highlights in VS Code and JetBrains/lsp4ij; no
+  highlights are returned for keywords, literals, or a stale parse.
 - Color prose in TRLC files like normal text by default (Modern style).
   Prose means triple-quoted strings, `Markup_String` values, and the
   configured description and summary fields; field names and structured
