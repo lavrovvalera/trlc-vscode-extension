@@ -197,25 +197,37 @@ async def test_assignment_completion_with_common_schema(
     ]
 
 
-async def _typed_tokens(client: LanguageClient, uri: str, text: str) -> dict:
-    """Return {(line, col): (token text, type name)} for *uri*."""
+async def _decoded_tokens(client: LanguageClient, uri: str) -> list:
+    """Return absolute (line, col, length, type index, modifier bits)."""
     result = await client.text_document_semantic_tokens_full_async(
         types.SemanticTokensParams(
             text_document=types.TextDocumentIdentifier(uri=uri)
         )
     )
-    lines = text.splitlines()
-    tokens = {}
+    tokens = []
     line = col = 0
     for i in range(0, len(result.data), 5):
-        delta_line, delta_col, length, token_type = result.data[i : i + 4]
+        delta_line, delta_col, length, token_type, bits = result.data[
+            i : i + 5
+        ]
         line += delta_line
         col = col + delta_col if delta_line == 0 else delta_col
-        tokens[(line, col)] = (
+        tokens.append((line, col, length, token_type, bits))
+    return tokens
+
+
+async def _typed_tokens(client: LanguageClient, uri: str, text: str) -> dict:
+    """Return {(line, col): (token text, type name)} for *uri*."""
+    lines = text.splitlines()
+    return {
+        (line, col): (
             lines[line][col : col + length],
             SEMANTIC_TOKEN_TYPES[token_type],
         )
-    return tokens
+        for line, col, length, token_type, _ in await _decoded_tokens(
+            client, uri
+        )
+    }
 
 
 @pytest.mark.parametrize("workspace", ["common"], indirect=True)
@@ -264,3 +276,28 @@ async def test_fallback_tokens_agree_with_parsed_tokens(
                 for token in fallback.values()
                 if token[0] in ("value", "item")
             } == {("value", "property"), ("item", "property")}
+
+
+@pytest.mark.parametrize("workspace", ["common"], indirect=True)
+@pytest.mark.asyncio
+async def test_declaration_modifier_marks_only_definitions(
+    client: LanguageClient, workspace: Path
+) -> None:
+    rsl_path = workspace / "types.rsl"
+    rsl_uri = uri_from_file(str(rsl_path))
+    text = rsl_path.read_text(encoding="utf-8")
+    _open_document(client, rsl_uri, text)
+    await _wait_for_diagnostics(client, rsl_uri)
+
+    provider = client.initialize_result.capabilities.semantic_tokens_provider
+    declaration = 1 << provider.legend.token_modifiers.index("declaration")
+    lines = text.splitlines()
+    node = [
+        bool(bits & declaration)
+        for line, col, length, _, bits in await _decoded_tokens(
+            client, rsl_uri
+        )
+        if lines[line][col : col + length] == "Node"
+    ]
+    # The type definition is a declaration; the use as a field type is not.
+    assert node == [True, False]

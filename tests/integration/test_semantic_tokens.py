@@ -52,6 +52,19 @@ def _typed_tokens(data, text):
     return result
 
 
+def _string_tokens(data):
+    """Return ``(line, col, length, modifier bits)`` of string tokens."""
+    result = []
+    line = col = 0
+    for i in range(0, len(data), 5):
+        delta_line, delta_col, length, token_type, bits = data[i : i + 5]
+        line += delta_line
+        col = col + delta_col if delta_line == 0 else delta_col
+        if SEMANTIC_TOKEN_TYPES[token_type] == "string":
+            result.append((line, col, length, bits))
+    return result
+
+
 class TestSemanticTokens:
     async def test_returns_data_for_rsl_file(
         self, client, types_uri, sample_uri
@@ -131,6 +144,42 @@ class TestSemanticTokens:
         trlc_data = await semantic_tokens(client, sample_uri)
         # Then: the larger schema file yields more tokens than the short instance file
         assert len(rsl_data) > len(trlc_data)
+
+    async def test_legend_and_prose_modifier_over_stdio(
+        self, client, types_uri, sample_uri
+    ):
+        # Given: a parsed record whose description spans two lines
+        schema = (
+            "package Mods\ntype Req {\n    description optional String\n}\n"
+        )
+        record = (
+            "package Mods\n"
+            "Req first {\n"
+            "    description = '''Line one\n"
+            "    line two'''\n"
+            "}\n"
+        )
+        open_document(client, types_uri, schema)
+        open_document(client, sample_uri, record)
+        await wait_for_diagnostics(client, sample_uri)
+
+        # When: the legend and the record's tokens are inspected
+        legend = (
+            client.initialize_result.capabilities.semantic_tokens_provider
+        ).legend
+        data = await semantic_tokens(client, sample_uri)
+
+        # Then: the legend advertises the modifiers, and the description is
+        # one prose token per line
+        assert list(legend.token_modifiers) == [
+            "declaration",
+            "abstract",
+            "optional",
+            "frozen",
+            "prose",
+        ]
+        prose = 1 << legend.token_modifiers.index("prose")
+        assert _string_tokens(data) == [(2, 18, 11, prose), (3, 0, 15, prose)]
 
 
 class TestSemanticTokensWhileEditing:
