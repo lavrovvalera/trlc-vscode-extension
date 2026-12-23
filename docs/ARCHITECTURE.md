@@ -616,6 +616,19 @@ warned the same way. The remaining list is a deprecated strict owner filter;
 `TrlcLanguageServer` satisfies it structurally; unit tests substitute a
 lightweight `FakeLanguageServer` dataclass — no live pygls server required.
 
+## Cursor-to-token lookup
+
+Hover, navigation, triggered completion, and rename binary-search the
+source-ordered lexer tokens by start position. They inspect only nearby
+candidates, without constructing LSP locations to search the stream.
+Greedy lookup still falls back only to a token ending on the cursor line.
+Completion reuses the matched index to access the preceding token.
+
+The lookup compares columns in the negotiated LSP position encoding
+(UTF-16 by default). Hover, navigation, references, and rename use the
+same encoding for returned ranges. The lookup does not change parse
+snapshot selection or lex-only fallback.
+
 ## ReferenceResolver
 
 `ReferenceResolver` (`reference_resolver.py`, `ls.refs`) answers

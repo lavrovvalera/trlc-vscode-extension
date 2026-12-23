@@ -29,6 +29,8 @@ breaks the cross-handler import dependency that previously existed between
 import threading
 import weakref
 
+from pygls.workspace.position_codec import PositionCodec
+
 from .parse_guard import lookup_parsed_file
 from .token_utils import (
     get_ast_entity,
@@ -54,7 +56,7 @@ def _collect_pars(all_files: dict, cur_pkg, imp_pkg) -> list:
     ]
 
 
-def _build_identifier_index(vsm) -> dict:
+def _build_identifier_index(vsm, codec: PositionCodec) -> dict:
     """Build an index from AST entity identity to the locations of every
     IDENTIFIER token that links to it, across all of ``vsm.all_files``.
 
@@ -83,7 +85,7 @@ def _build_identifier_index(vsm) -> dict:
             if ast_obj is None:
                 continue
             index.setdefault(id(ast_obj), []).append(
-                (par_id, get_location(tok))
+                (par_id, get_location(tok, codec))
             )
     return index
 
@@ -117,30 +119,35 @@ class ReferenceResolver:
         )
         self._lock = threading.Lock()
 
-    def _get_or_build_identifier_index(self, vsm) -> dict:
+    def _get_or_build_identifier_index(
+        self, vsm, codec: PositionCodec
+    ) -> dict:
         """Return (building + caching if needed) the identifier index for
         *vsm* — see :func:`_build_identifier_index`.
 
         Built once per ``vsm`` generation (lazily, on first query), so it
         amortizes across repeated find-references/rename calls between
         parse cycles, and (with the parse engine's input-signature reuse)
-        across unchanged parse cycles too.
+        across unchanged parse cycles too). The position encoding is fixed
+        by the server's client for the lifetime of this resolver.
         """
         with self._lock:
             index = self._index_cache.get(vsm)
             if index is None:
-                index = _build_identifier_index(vsm)
+                index = _build_identifier_index(vsm, codec)
                 self._index_cache[vsm] = index
             return index
 
-    def _find_locations(self, vsm, pars: list, ast_obj) -> list:
+    def _find_locations(
+        self, vsm, pars: list, ast_obj, codec: PositionCodec
+    ) -> list:
         """Return Locations of tokens in *pars* referencing *ast_obj*.
 
         Uses the cached identifier index instead of re-scanning every token
         in *pars* on every call.
         """
         eligible_par_ids = {id(par) for par in pars}
-        index = self._get_or_build_identifier_index(vsm)
+        index = self._get_or_build_identifier_index(vsm, codec)
         return [
             location
             for par_id, location in index.get(id(ast_obj), [])
@@ -168,8 +175,10 @@ class ReferenceResolver:
         vsm = parsed[0]
         cur_pkg = parsed[1].cu.package
         imp_pkg = parsed[1].cu.imports
-        tokens = parsed[1].lexer.tokens
-        cur_tok = get_token(tokens, line, col, greedy=True)
+        codec = ls.workspace.position_codec
+        cur_tok = get_token(
+            parsed[1].lexer.tokens, line, col, greedy=True, codec=codec
+        )
 
         if not is_navigable_reference_token(cur_tok):
             return None
@@ -180,5 +189,5 @@ class ReferenceResolver:
         if ast_obj is None:
             return None
         pars = _collect_pars(vsm.all_files, cur_pkg, imp_pkg)
-        locations = self._find_locations(vsm, pars, ast_obj)
+        locations = self._find_locations(vsm, pars, ast_obj, codec)
         return locations if locations else None

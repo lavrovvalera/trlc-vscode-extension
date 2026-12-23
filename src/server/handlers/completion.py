@@ -31,10 +31,11 @@ from lsprotocol.types import (
     CompletionOptions,
     CompletionParams,
 )
+from pygls.workspace.position_codec import PositionCodec
 
 from ..server_protocol import ServerProtocol
 from ..token_utils import (
-    get_token,
+    get_token_index,
     lookup_by_name,
     path_from_uri,
     resolve_scope_context,
@@ -45,14 +46,6 @@ from .assignment_completion import (
 )
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _token_index(tokens, target) -> Optional[int]:
-    """Return the index of *target* within *tokens* (identity match)."""
-    for i, tok in enumerate(tokens):
-        if tok is target:
-            return i
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -392,15 +385,17 @@ def _resolve_completion_inputs(ls, uri: str, file_path: str, trigger_char):
     return symbols, tokens, cur_pkg
 
 
-def _locate_cursor_token(tokens, cursor_line: int, cursor_col: int):
+def _locate_cursor_token(
+    tokens, cursor_line: int, cursor_col: int, codec: PositionCodec
+):
     """Return ``(tok, pre_tok, tok_index)`` for the token at/before the
     cursor, and the token immediately before that one."""
-    tok = get_token(tokens, cursor_line, cursor_col - 1, greedy=True)
-    pre_tok = get_token(
-        tokens, cursor_line, cursor_col - 1, greedy=True, tok_pre=1
+    index = get_token_index(
+        tokens, cursor_line, cursor_col - 1, greedy=True, codec=codec
     )
-    tok_index = _token_index(tokens, tok) if tok is not None else None
-    return tok, pre_tok, tok_index
+    if index is None:
+        return None, None, None
+    return tokens[index], tokens[index - 1] if index > 0 else None, index
 
 
 def _log_dot_trigger_context(trigger_char, tok, pre_tok, cur_pkg) -> None:
@@ -468,7 +463,10 @@ def register(server: "ServerProtocol") -> None:
             )
 
         tok, pre_tok, tok_index = _locate_cursor_token(
-            tokens, params.position.line, params.position.character
+            tokens,
+            params.position.line,
+            params.position.character,
+            ls.workspace.position_codec,
         )
         _log_dot_trigger_context(trigger_char, tok, pre_tok, cur_pkg)
 

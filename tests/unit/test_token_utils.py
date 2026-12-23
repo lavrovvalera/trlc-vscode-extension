@@ -36,6 +36,8 @@ from unittest.mock import MagicMock
 import pytest
 import trlc.ast
 import trlc.lexer
+from lsprotocol.types import PositionEncodingKind
+from pygls.workspace.position_codec import PositionCodec
 
 from server.parse_guard import normalize_fs_path
 from server.token_utils import (
@@ -249,6 +251,44 @@ class TestGetToken:
         )
         # Then: the second token (by position, not by list.index()) is returned
         assert result is toks[1]
+
+    def test_greedy_stays_on_line_at_boundaries(self, make_tokens):
+        tokens = make_tokens("first\r\n  second\r\nthird")
+        assert get_token(tokens, 0, 5, greedy=True) is tokens[0]
+        assert get_token(tokens, 1, 0, greedy=True) is None
+        assert get_token(tokens, 1, 1, greedy=True) is None
+        assert get_token(tokens, 1, 2) is tokens[1]
+        assert get_token(tokens, 2, 0, tok_pre=1) is tokens[1]
+
+    def test_multiline_exact_bounds_and_greedy_offset(self, make_tokens):
+        tokens = make_tokens("a '''start\r\nmiddle\r\n   ''' z")
+        assert get_token(tokens, 1, 2) is tokens[1]
+        assert get_token(tokens, 1, 1, greedy=True) is None
+        assert get_token(tokens, 2, 5) is tokens[1]
+        assert get_token(tokens, 2, 6) is None
+        assert get_token(tokens, 2, 6, greedy=True) is tokens[1]
+        assert get_token(tokens, 2, 6, greedy=True, tok_pre=1) is tokens[0]
+        assert get_token(tokens, 2, 7) is tokens[2]
+
+    def test_overlapping_lexer_ranges_prefer_first_match(self, make_tokens):
+        # TRLC's end-location lookup ignores the newline at offset 1.
+        tokens = make_tokens("a\nb c")
+        assert get_token(tokens, 1, 2) is tokens[1]
+
+    @pytest.mark.parametrize(
+        "encoding, identifier_col",
+        [(PositionEncodingKind.Utf16, 5), (PositionEncodingKind.Utf8, 7)],
+    )
+    def test_columns_use_client_encoding(
+        self, make_tokens, encoding, identifier_col
+    ):
+        tokens = make_tokens('header\r\n"\U0001f642" x=')
+        codec = PositionCodec(encoding)
+        assert get_token(tokens, 1, identifier_col - 1, codec=codec) is None
+        assert get_token(tokens, 1, identifier_col, codec=codec) is tokens[2]
+        assert (
+            get_token(tokens, 1, identifier_col + 1, codec=codec) is tokens[3]
+        )
 
 
 # ---------------------------------------------------------------------------

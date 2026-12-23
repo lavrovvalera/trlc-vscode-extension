@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 _LINE_BREAK = re.compile(r"\r\n|[\r\n]")
+_UTF16_CODEC = PositionCodec()
 
 
 def position_mapper(
@@ -191,82 +192,125 @@ def resolve_unresolved_record_reference(
     )
 
 
-def get_location(obj) -> Location:
+def _encoded_column(
+    source: str, offset: int, column: int, codec: PositionCodec
+) -> int:
+    if source.isascii():
+        return column
+    return codec.client_num_units(source[offset - column : offset])
+
+
+def _start_position(
+    loc: trlc.errors.Location, codec: PositionCodec
+) -> tuple[int, int]:
+    line = 0 if loc.line_no is None else loc.line_no - 1
+    col = 0 if loc.col_no is None else loc.col_no - 1
+    if isinstance(loc, trlc.lexer.Source_Reference):
+        col = _encoded_column(loc.lexer.content, loc.start_pos, col, codec)
+    return line, col
+
+
+def _end_position(
+    loc: trlc.errors.Location, codec: PositionCodec
+) -> tuple[int, int]:
+    end_loc = loc.get_end_location()
+    end_line = 0 if end_loc.line_no is None else end_loc.line_no - 1
+    end_col = 1 if end_loc.col_no is None else end_loc.col_no
+    if isinstance(loc, trlc.lexer.Source_Reference):
+        end_col = _encoded_column(
+            loc.lexer.content, loc.end_pos + 1, end_col, codec
+        )
+    return end_line, end_col
+
+
+def get_location(obj, codec: PositionCodec = _UTF16_CODEC) -> Location:
     """Return an LSP :class:`Location` for a token or AST node."""
     if not isinstance(obj, (trlc.lexer.Token, trlc.ast.Node)):
         raise TypeError(f"obj must be Token or Node, got {type(obj).__name__}")
-    end_loc = obj.location.get_end_location()
-    end_line = 0 if end_loc.line_no is None else end_loc.line_no - 1
-    end_col = 1 if end_loc.col_no is None else end_loc.col_no
-    start_line = (
-        0 if obj.location.line_no is None else obj.location.line_no - 1
-    )
-    start_col = 0 if obj.location.col_no is None else obj.location.col_no - 1
     return Location(
         uri=uri_from_file(obj.location.file_name),
         range=Range(
-            start=Position(line=start_line, character=start_col),
-            end=Position(line=end_line, character=end_col),
+            start=Position(*_start_position(obj.location, codec)),
+            end=Position(*_end_position(obj.location, codec)),
         ),
     )
 
 
-def get_token(
-    tokens: list,
+def get_token_index(
+    tokens: list[trlc.lexer.Token],
+    cursor_line: int,
+    cursor_col: int,
+    *,
+    greedy: bool = False,
+    codec: PositionCodec = _UTF16_CODEC,
+) -> int | None:
+    """Find a token's index in a source-ordered lexer stream."""
+    cursor = (cursor_line, cursor_col)
+
+    def start_key(token: trlc.lexer.Token) -> tuple[int, int]:
+        loc = token.location
+        # Columns on other lines cannot affect the ordering against cursor.
+        if loc.line_no is not None and loc.line_no != cursor_line + 1:
+            return loc.line_no - 1, 0
+        return _start_position(loc, codec)
+
+    i = bisect_right(tokens, cursor, key=start_key) - 1
+    exact = None
+    while i >= 0:
+        loc = tokens[i].location
+        end = _end_position(loc, codec)
+        if end <= cursor:
+            if (
+                exact is None
+                and greedy
+                and cursor_col > 0
+                and end[0] == cursor_line
+            ):
+                return i
+            break
+        # Preserve the historic column bounds on each line of a multi-line
+        # token. If ranges overlap, the old scan picked the earlier token.
+        if _start_position(loc, codec)[1] <= cursor_col < end[1]:
+            exact = i
+        i -= 1
+    return exact
+
+
+def get_token(  # pylint: disable=too-many-arguments
+    tokens: list[trlc.lexer.Token],
     cursor_line: int,
     cursor_col: int,
     greedy: bool = False,
     tok_pre: int = 0,
-):
+    *,
+    codec: PositionCodec = _UTF16_CODEC,
+) -> trlc.lexer.Token | None:
     """Return the token that covers *(cursor_line, cursor_col)*, or ``None``.
 
     Parameters
     ----------
     tokens:
-        Flat list of lexer tokens for the file.
+        Flat list of lexer tokens for the file, in source order.
     cursor_line:
         0-based line index.
     cursor_col:
-        0-based column index.
+        0-based column in the client encoding.
     greedy:
-        When ``True`` and no token covers the cursor, find the nearest token
-        to the left of the cursor in a single O(n) pass instead of the
-        original O(n × cursor_col) column-by-column retry.  Useful for
-        resolving the token the cursor is immediately *after*.
+        When no token covers the cursor, accept the preceding token if it
+        ends on the cursor line.
     tok_pre:
         Number of tokens to step backwards from the matched token.
         ``0`` returns the matched token itself; ``1`` returns the one before
         it, etc.
+    codec:
+        Negotiated position encoding (UTF-16 by default).
     """
-    # Phase 1: exact match — token whose range covers the cursor position.
-    for i, token in enumerate(tokens):
-        tok_rng = get_location(token).range
-        if (
-            tok_rng.start.character <= cursor_col < tok_rng.end.character
-            and tok_rng.start.line <= cursor_line <= tok_rng.end.line
-        ):
-            target = i - tok_pre
-            return tokens[target] if 0 <= target < len(tokens) else None
-
-    if not greedy or cursor_col <= 0:
+    index = get_token_index(
+        tokens, cursor_line, cursor_col, greedy=greedy, codec=codec
+    )
+    if index is None:
         return None
-
-    # Phase 2: greedy — cursor is in a gap between tokens.  In that case
-    # no token covers cursor_col exactly, so every token is either fully
-    # to the left (end ≤ cursor_col) or fully to the right.  Find the
-    # rightmost token on cursor_line that ends at or before cursor_col.
-    best_i: Optional[int] = None
-    for i, token in enumerate(tokens):
-        tok_rng = get_location(token).range
-        if (
-            tok_rng.end.line == cursor_line
-            and tok_rng.end.character <= cursor_col
-        ):
-            best_i = i  # tokens are in source order; last match is rightmost
-
-    if best_i is None:
-        return None
-    target = best_i - tok_pre
+    target = index - tok_pre
     return tokens[target] if 0 <= target < len(tokens) else None
 
 
@@ -514,6 +558,7 @@ def resolve_identifier_at_position(ls, params, *, greedy: bool, kinds):
         params.position.line,
         params.position.character,
         greedy=greedy,
+        codec=ls.workspace.position_codec,
     )
     if (
         cur_tok is None

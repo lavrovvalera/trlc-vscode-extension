@@ -34,6 +34,7 @@ from urllib.parse import unquote
 import pytest
 import trlc.errors
 import trlc.trlc
+from pygls.workspace.position_codec import PositionCodec
 
 from server.bazel import BazelManagerCache
 from server.context_store import ContextStore
@@ -105,7 +106,7 @@ def _make_workspace_stub():
     (needs ``self._uri_contents``, populated by ``open_scope``, which
     doesn't exist yet at this point during dataclass field construction).
     """
-    return MagicMock()
+    return MagicMock(position_codec=PositionCodec())
 
 
 class HandlerRegistryMixin:

@@ -214,7 +214,7 @@ def register(server: "ServerProtocol") -> None:
         if ast_obj is None:
             ast_obj = resolve_unresolved_record_reference(cur_tok.ast_link)
 
-        tok_loc = get_location(cur_tok)
+        tok_loc = get_location(cur_tok, ls.workspace.position_codec)
         tok_rng = tok_loc.range
         if isinstance(ast_obj, trlc.ast.Composite_Component):
             contents = _component_contents(ls, cur_tok, ast_obj)

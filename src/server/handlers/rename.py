@@ -148,7 +148,11 @@ def register(server: "ServerProtocol") -> None:
         diagnostic_history = context.snapshot().diagnostics if context else {}
 
         cur_tok = get_token(
-            file_obj.lexer.tokens, cursor_line, cursor_col, greedy=True
+            file_obj.lexer.tokens,
+            cursor_line,
+            cursor_col,
+            greedy=True,
+            codec=ls.workspace.position_codec,
         )
         new_text = params.new_name
         file_config = ls.get_config_for_uri(uri)
