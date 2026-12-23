@@ -78,6 +78,12 @@ def _diagnostics_changed(prev: list, current: list) -> bool:
     return {_key(d) for d in prev} != {_key(d) for d in current}
 
 
+def _log_refresh_failure(future) -> None:
+    """Log a client error reply to ``workspace/semanticTokens/refresh``."""
+    if not future.cancelled() and future.exception() is not None:
+        LOGGER.debug("Semantic tokens refresh failed: %s", future.exception())
+
+
 class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread + its queue/sync primitives is genuinely this much state
     """Debounce loop + TRLC parse cycle.
 
@@ -344,9 +350,12 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         dirty_uris = self._dirty_uris.copy()
         self._dirty_uris.clear()
 
+        parsed_any = False
         for scope_id, context in contexts_to_validate.items():
             try:
-                self._validate_scope(scope_id, context, dirty_uris, removed)
+                parsed_any |= self._validate_scope(
+                    scope_id, context, dirty_uris, removed
+                )
             except Exception:  # pylint: disable=broad-exception-caught
                 # Isolate scopes: a parse failure in one scope must not abort
                 # the whole cycle or starve other scopes of diagnostics.
@@ -355,11 +364,34 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 )
 
         self._publish_removed_diagnostics(removed)
+        if parsed_any:
+            self._request_semantic_tokens_refresh()
         self._ls.window_log_message(
             LogMessageParams(
                 type=MessageType.Log, message="TRLC: Diagnostics published"
             )
         )
+
+    def _request_semantic_tokens_refresh(self) -> None:
+        """Ask the client to re-request semantic tokens after a new parse.
+
+        Tokens served while a parse was pending come from the lex-only
+        fallback; a refresh lets the client replace them with AST-classified
+        ones. Only sent when the client advertises
+        ``workspace.semanticTokens.refreshSupport``.
+        """
+        capabilities = getattr(self._ls, "client_capabilities", None)
+        workspace = getattr(capabilities, "workspace", None)
+        semantic_tokens = getattr(workspace, "semantic_tokens", None)
+        if getattr(semantic_tokens, "refresh_support", None) is not True:
+            return
+        try:
+            future = self._ls.workspace_semantic_tokens_refresh(None)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # A refresh is only a hint; never let it break publishing.
+            LOGGER.debug("Semantic tokens refresh not sent", exc_info=True)
+            return
+        future.add_done_callback(_log_refresh_failure)
 
     def _publish_removed_diagnostics(self, removed: set[str]) -> None:
         if not removed:
@@ -454,8 +486,11 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
         context: ParseContext,
         dirty_uris: set,
         removed: set[str],
-    ) -> None:
-        """Validate a single scope and publish its diagnostics."""
+    ) -> bool:
+        """Validate a single scope and publish its diagnostics.
+
+        Returns ``True`` when a new parse result was published.
+        """
         ls = self._ls
 
         sample_uri = ls.store.sample_uri(context)
@@ -466,7 +501,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             # _build_vsm) — the popup already fired; skip this scope
             # entirely so its previously-published ParseResult (if any)
             # stays live instead of being swapped for an empty one.
-            return
+            return False
         vmh, vsm, fallback_reason, config = built
 
         # Reuse the last parse only if both inputs and verification agree.
@@ -479,7 +514,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
             and prev_signature == signature
             and not scope_touched
         ):
-            return
+            return False
 
         vsm.process()
 
@@ -549,6 +584,7 @@ class ParseEngine:  # pylint: disable=too-many-instance-attributes  # one thread
                 ls.text_document_publish_diagnostics(
                     PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics)
                 )
+        return True
 
     def _bazel_owner_positions(self, context: ParseContext):
         if context.parse_mode != ParseMode.BAZEL:

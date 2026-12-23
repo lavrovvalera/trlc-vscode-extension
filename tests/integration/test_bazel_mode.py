@@ -61,7 +61,11 @@ from server.handlers.status import (
 )
 from server.parse_guard import normalize_fs_path
 
-from .conftest import initialize_params, server_env
+from .conftest import (
+    answer_semantic_tokens_refresh,
+    initialize_params,
+    server_env,
+)
 from .content import BAZEL_INVALID_TRLC, BAZEL_TYPES_RSL, BAZEL_VALID_TRLC
 from .fake_bazel_main import FAIL_MARKER_NAME, QUERY_MARKER_NAME, SECOND_OWNER
 from .lsp_helpers import (
@@ -247,6 +251,7 @@ async def _start_client(workspace: Path, choices=None) -> LanguageClient:
         server_env=server_env(),
     )
     client = await config.start()
+    answer_semantic_tokens_refresh(client)
     params = initialize_params(workspace)
     params.initialization_options = {"bazelOwners": choices or {}}
     client.initialize_result = await client.initialize_session(params)

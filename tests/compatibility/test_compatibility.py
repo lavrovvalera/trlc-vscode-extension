@@ -34,7 +34,7 @@ import trlc.version
 from lsprotocol import types
 from pytest_lsp import ClientServerConfig, LanguageClient, client_capabilities
 
-from server.token_utils import uri_from_file
+from server.token_utils import SEMANTIC_TOKEN_TYPES, uri_from_file
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EXPECTED_VERSION = os.environ["TRLC_COMPATIBILITY_EXPECTED_VERSION"]
@@ -71,6 +71,8 @@ def workspace(tmp_path: Path, request) -> Path:
     ),
 )
 async def client(client: LanguageClient, workspace: Path):
+    # The VS Code preset advertises refreshSupport; answer like VS Code does.
+    client.feature(types.WORKSPACE_SEMANTIC_TOKENS_REFRESH)(lambda _: None)
     client.initialize_result = await client.initialize_session(
         _initialize_params(workspace)
     )
@@ -193,3 +195,72 @@ async def test_assignment_completion_with_common_schema(
     assert [(item.label, item.detail) for item in result.items] == [
         ("item", "Required")
     ]
+
+
+async def _typed_tokens(client: LanguageClient, uri: str, text: str) -> dict:
+    """Return {(line, col): (token text, type name)} for *uri*."""
+    result = await client.text_document_semantic_tokens_full_async(
+        types.SemanticTokensParams(
+            text_document=types.TextDocumentIdentifier(uri=uri)
+        )
+    )
+    lines = text.splitlines()
+    tokens = {}
+    line = col = 0
+    for i in range(0, len(result.data), 5):
+        delta_line, delta_col, length, token_type = result.data[i : i + 4]
+        line += delta_line
+        col = col + delta_col if delta_line == 0 else delta_col
+        tokens[(line, col)] = (
+            lines[line][col : col + length],
+            SEMANTIC_TOKEN_TYPES[token_type],
+        )
+    return tokens
+
+
+@pytest.mark.parametrize("workspace", ["common"], indirect=True)
+@pytest.mark.asyncio
+async def test_fallback_tokens_agree_with_parsed_tokens(
+    client: LanguageClient, workspace: Path
+) -> None:
+    texts = {
+        uri_from_file(str(workspace / name)): (workspace / name).read_text(
+            encoding="utf-8"
+        )
+        for name in ("types.rsl", "sample.trlc")
+    }
+    for uri, text in texts.items():
+        _open_document(client, uri, text)
+    for uri in texts:
+        await _wait_for_diagnostics(client, uri)
+    parsed = {
+        uri: await _typed_tokens(client, uri, text)
+        for uri, text in texts.items()
+    }
+
+    # Requesting tokens right after an edit, inside the parse debounce,
+    # serves them from the lex-only fallback; they must never contradict
+    # what TRLC itself assigned to the unchanged tokens.
+    for version, (uri, text) in enumerate(texts.items(), start=2):
+        edited = text + "\nHolder draft {\n    item =\n"
+        client.text_document_did_change(
+            types.DidChangeTextDocumentParams(
+                text_document=types.VersionedTextDocumentIdentifier(
+                    uri=uri, version=version
+                ),
+                content_changes=[
+                    types.TextDocumentContentChangeWholeDocument(text=edited)
+                ],
+            )
+        )
+        fallback = await _typed_tokens(client, uri, edited)
+
+        for position, token in fallback.items():
+            if position in parsed[uri]:
+                assert token == parsed[uri][position], (uri, position)
+        if uri.endswith(".trlc"):
+            assert {
+                token
+                for token in fallback.values()
+                if token[0] in ("value", "item")
+            } == {("value", "property"), ("item", "property")}
