@@ -20,6 +20,7 @@
 """Semantic tokens handler."""
 
 import logging
+from typing import Optional
 
 from lsprotocol.types import (
     TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
@@ -29,6 +30,7 @@ from lsprotocol.types import (
 )
 
 from ..server_protocol import ServerProtocol
+from ..syntax_tokens import classify_unlinked_tokens
 from ..token_utils import (
     SEMANTIC_TOKEN_TYPES,
     get_token_semantic_type,
@@ -39,9 +41,13 @@ from ..token_utils import (
 LOGGER = logging.getLogger(__name__)
 
 
-def _encode_tokens(all_tokens: list) -> list:
+def _encode_tokens(
+    all_tokens: list, identifier_types: Optional[dict[int, int]] = None
+) -> list:
     """Encode *all_tokens* in the LSP semantic token delta format.
 
+    *identifier_types* maps token indices to types for identifiers that have
+    no AST link (see :func:`~server.syntax_tokens.classify_unlinked_tokens`).
     Returns the flat integer array for ``SemanticTokens.data``.
     See https://microsoft.github.io/language-server-protocol/specifications/
     lsp/3.17/specification/#textDocument_semanticTokens
@@ -49,8 +55,10 @@ def _encode_tokens(all_tokens: list) -> list:
     cur_line = 1
     cur_col = 0
     data = []
-    for token in all_tokens:
+    for index, token in enumerate(all_tokens):
         sem_type = get_token_semantic_type(token)
+        if sem_type is None and identifier_types:
+            sem_type = identifier_types.get(index)
         if sem_type is None:
             continue
         delta_line = token.location.line_no - cur_line
@@ -100,4 +108,11 @@ def register(server: "ServerProtocol") -> None:
         if resolved is None or not resolved.tokens:
             return SemanticTokens(data=[])
 
-        return SemanticTokens(data=_encode_tokens(resolved.tokens))
+        identifier_types = (
+            None
+            if resolved.ast_available
+            else classify_unlinked_tokens(resolved.tokens, file_path)
+        )
+        return SemanticTokens(
+            data=_encode_tokens(resolved.tokens, identifier_types)
+        )

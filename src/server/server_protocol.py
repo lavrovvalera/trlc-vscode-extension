@@ -36,6 +36,7 @@ needed).
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from typing import Any, Callable, Dict, Mapping, Protocol
 
 from lsprotocol.types import ClientCapabilities, Position
@@ -136,13 +137,17 @@ class SchedulingProtocol(Protocol):
     def get_context_for_uri(self, uri: str): ...
 
 
-class DiagnosticsPublisherProtocol(Protocol):  # pylint: disable=too-few-public-methods  # structural Protocol interface, one method by design
-    """The one method :class:`~server.parse_engine.ParseEngine` calls to
-    publish diagnostics — the narrowest surface it actually needs from the
+class DiagnosticsPublisherProtocol(Protocol):
+    """The methods :class:`~server.parse_engine.ParseEngine` calls to publish
+    parse results — the narrowest surface it actually needs from the
     server."""
 
-    # pylint: disable-next=missing-function-docstring  # Protocol stub
+    # pylint: disable=missing-function-docstring  # Protocol stubs
     def text_document_publish_diagnostics(self, params) -> None: ...
+
+    def workspace_semantic_tokens_refresh(
+        self, params: None, callback: Callable[[None], None] | None = None
+    ) -> Future[None]: ...
 
 
 class RegistrationProtocol(Protocol):

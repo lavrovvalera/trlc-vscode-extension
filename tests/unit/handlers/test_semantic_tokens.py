@@ -122,6 +122,19 @@ class TestSemanticTokens:
         assert len(result.data) > 0
         assert len(result.data) % 5 == 0
 
+    def test_lex_fallback_classifies_assigned_field_as_property(
+        self, fake_ls, st_fn
+    ):
+        # Given: an unparsed record buffer with an unfinished field value
+        fake_ls.workspace.get_text_document.side_effect = lambda _uri: Mock(
+            source="Item first {\n    name =\n"
+        )
+        # When: semantic tokens are requested against that uri
+        result = st_fn(fake_ls, _params("file:///unknown.trlc"))
+        # Then: the type, the record name and the field name keep their types
+        types = [SEMANTIC_TOKEN_TYPES[t] for t in result.data[3::5]]
+        assert types == ["type", "variable", "property"]
+
     def test_token_type_indices_are_in_range(self, fake_ls, st_fn, rsl_path):
         # Given: a parsed schema file
         uri = uri_from_file(rsl_path)

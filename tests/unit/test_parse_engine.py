@@ -23,10 +23,20 @@
 # Test classes are thin scenario groupings; each test method documents
 # its own scenario via a Given/When/Then docstring or inline comment.
 
+import logging
+from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 
 import pytest
-from lsprotocol.types import Diagnostic, DiagnosticSeverity, Position, Range
+from lsprotocol.types import (
+    ClientCapabilities,
+    Diagnostic,
+    DiagnosticSeverity,
+    Position,
+    Range,
+    SemanticTokensWorkspaceClientCapabilities,
+    WorkspaceClientCapabilities,
+)
 
 from server.context_store import ContextStore
 from server.parse_engine import ParseEngine, _diagnostics_changed
@@ -163,3 +173,101 @@ class TestDiagnosticsChanged:
         modified[2] = _diag("different", line=2)
         # When/Then: a change is detected
         assert _diagnostics_changed(diags, modified) is True
+
+
+def _capabilities(refresh_support):
+    return ClientCapabilities(
+        workspace=WorkspaceClientCapabilities(
+            semantic_tokens=SemanticTokensWorkspaceClientCapabilities(
+                refresh_support=refresh_support
+            )
+        )
+    )
+
+
+def _engine_for_schema(tmp_path, capabilities):
+    """Return (ls, engine, schema path) for a one-file AUTO scope."""
+    schema = tmp_path / "refresh_demo.rsl"
+    content = "package RefreshDemo\n"
+    schema.write_text(content, encoding="utf-8")
+    uri = uri_from_file(str(schema))
+    scope_id = tmp_path.as_uri()
+    ls = MagicMock()
+    ls.client_capabilities = capabilities
+    ls.store = ContextStore()
+    ls.get_config_for_uri.return_value = ServerConfig(
+        parse_mode=ParseMode.AUTO, verify_mode=False
+    )
+    engine = ParseEngine(ls)
+    ls.store.add_file(
+        scope_id,
+        uri,
+        content,
+        # pylint: disable-next=protected-access
+        lambda: engine._new_context(scope_id, uri),
+    )
+    return ls, engine, (schema, content)
+
+
+def _validate(engine, schema, times=1):
+    def discover(vsm, *_args):
+        assert vsm.register_file(str(schema[0]), schema[1])
+
+    with patch("server.parse_engine.get_scope_strategy") as strategy:
+        strategy.return_value.discover.side_effect = discover
+        for _ in range(times):
+            engine.validate()
+
+
+class TestSemanticTokensRefresh:
+    def test_new_parse_requests_one_refresh_when_supported(self, tmp_path):
+        # Given: a client that supports semantic tokens refresh
+        ls, engine, schema = _engine_for_schema(tmp_path, _capabilities(True))
+        # When: the scope is parsed, then validated again unchanged
+        _validate(engine, schema, times=2)
+        # Then: only the cycle that published a new parse asks for a refresh
+        ls.workspace_semantic_tokens_refresh.assert_called_once_with(None)
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [
+            _capabilities(False),
+            _capabilities(None),
+            ClientCapabilities(workspace=WorkspaceClientCapabilities()),
+            ClientCapabilities(),
+            None,
+        ],
+    )
+    def test_no_refresh_without_client_support(self, tmp_path, capabilities):
+        # Given: a client that does not advertise refreshSupport
+        ls, engine, schema = _engine_for_schema(tmp_path, capabilities)
+        # When: the scope is parsed
+        _validate(engine, schema)
+        # Then: no refresh request is sent, but diagnostics still are
+        ls.workspace_semantic_tokens_refresh.assert_not_called()
+        ls.text_document_publish_diagnostics.assert_called()
+
+    def test_client_error_reply_is_logged(self, tmp_path, caplog):
+        # Given: a client that answers the refresh request with an error
+        caplog.set_level(logging.DEBUG, logger="server.parse_engine")
+        ls, engine, schema = _engine_for_schema(tmp_path, _capabilities(True))
+        reply = Future()
+        ls.workspace_semantic_tokens_refresh.return_value = reply
+        _validate(engine, schema)
+        # When: the error reply arrives
+        reply.set_exception(RuntimeError("client rejected refresh"))
+        # Then: the failure is logged instead of raised
+        assert "Semantic tokens refresh failed" in caplog.text
+        assert "client rejected refresh" in caplog.text
+
+    def test_failing_send_does_not_break_the_cycle(self, tmp_path):
+        # Given: sending the refresh request raises (e.g. closed transport)
+        ls, engine, schema = _engine_for_schema(tmp_path, _capabilities(True))
+        ls.workspace_semantic_tokens_refresh.side_effect = RuntimeError(
+            "transport closed"
+        )
+        # When: the scope is parsed
+        _validate(engine, schema)
+        # Then: the cycle still finishes and logs its completion
+        ls.text_document_publish_diagnostics.assert_called()
+        ls.window_log_message.assert_called()

@@ -76,6 +76,20 @@ def server_env() -> dict:
     return dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
 
 
+def answer_semantic_tokens_refresh(client: LanguageClient) -> None:
+    """Answer ``workspace/semanticTokens/refresh`` as VS Code does.
+
+    The VS Code capability preset advertises ``refreshSupport``, so the
+    server sends this request after each new parse. Requests are recorded
+    in ``client.semantic_tokens_refreshes``.
+    """
+    client.semantic_tokens_refreshes = []
+
+    @client.feature(types.WORKSPACE_SEMANTIC_TOKENS_REFRESH)
+    def _semantic_tokens_refresh(params):
+        client.semantic_tokens_refreshes.append(params)
+
+
 def initialize_params(workspace: Path) -> types.InitializeParams:
     """Standard ``initialize`` request params rooted at *workspace*."""
     return types.InitializeParams(
@@ -118,6 +132,7 @@ def workspace(tmp_path_factory) -> Path:
 )
 async def client(client: LanguageClient, workspace):
     """A live ``server`` subprocess. One per test function for isolation."""
+    answer_semantic_tokens_refresh(client)
     client.initialize_result = await client.initialize_session(
         initialize_params(workspace)
     )
