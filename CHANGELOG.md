@@ -32,6 +32,9 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Fix VS Code's TextMate highlighting for digits in identifiers, number
+  literals, and field assignments. Match semantic keyword colors in Dark+
+  and Light+.
 - Honor the Verify setting in workspace, directory, repo, and Bazel parse modes.
 - Refresh Bazel scopes for open files when build files or settings change;
   report partial query results and back off after timeouts.

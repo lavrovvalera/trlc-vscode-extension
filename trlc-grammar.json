@@ -2,7 +2,6 @@
 	"scopeName": "source.trlc",
 	"fileTypes": [
 		"rsl",
-		"check",
 		"trlc"
 	],
 	"patterns": [
@@ -31,15 +30,11 @@
 		},
 		{
 			"name": "keyword.control.trlc",
-			"match": "\\b(checks|else|elsif|enum|error|extends|fatal|if|import|package|section|separator|then|tuple|type|warning)\\b"
+			"match": "\\b(abs|abstract|and|checks|else|elsif|enum|error|exists|extends|false|fatal|final|forall|freeze|if|implies|import|in|not|null|optional|or|package|section|separator|then|true|tuple|type|warning|xor)\\b"
 		},
 		{
-			"name": "keyword.trlc",
-			"match": "\\b(abs|and|exists|false|forall|implies|in|not|null|or|true|xor)\\b"
-		},
-		{
-			"name": "storage.modifier",
-			"match": "\\b(abstract|final|freeze|optional)\\b"
+			"name": "variable.other.property.trlc",
+			"match": "\\b[A-Za-z][A-Za-z0-9_]*(?=[ \\t]*=(?![=>]))"
 		},
 		{
 			"name": "entity.name.type",
@@ -51,19 +46,19 @@
 		},
 		{
 			"name": "constant.numeric",
-			"match": "0x[0-9a-fA-F]+(_[0-9a-fA-F]+)*"
+			"match": "\\b0x[0-9a-fA-F]+(_[0-9a-fA-F]+)*\\b"
 		},
 		{
 			"name": "constant.numeric",
-			"match": "[0-9]+(_[0-9]+)*"
+			"match": "\\b0b[01]+(_[01]+)*\\b"
 		},
 		{
 			"name": "constant.numeric",
-			"match": "0b[01]+(_[01]+)*"
+			"match": "\\b[0-9]+(_[0-9]+)*\\.[0-9]+(_[0-9]+)*\\b"
 		},
 		{
 			"name": "constant.numeric",
-			"match": "[0-9]+(_[0-9]+)*\\.[0-9]+(_[0-9]+)*"
+			"match": "\\b[0-9]+(_[0-9]+)*\\b"
 		}
 	]
 }
