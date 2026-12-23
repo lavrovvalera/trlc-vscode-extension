@@ -42,6 +42,9 @@ All notable changes to the TRLC VSCode Extension are documented here.
 
 ### Bug Fixes
 
+- Speed up cursor-to-token lookup for hover, navigation, triggered completion,
+  and rename on large files. Use the negotiated LSP encoding for cursor
+  columns and returned ranges, including after an emoji on the same line.
 - Keep field, record, type, and reference colors while an edit waits for the
   next parse. Lex-only tokens are now classified from unambiguous syntax, and
   the server asks clients that support it to refresh semantic tokens after
